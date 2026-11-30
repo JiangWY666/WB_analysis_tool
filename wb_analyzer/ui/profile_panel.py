@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import theme
+from . import icons, theme
 from .canvas import HIT_PX as CANVAS_HIT_PX
 from .canvas import MIN_ROI_PX as MIN_SEP_GAP
 
@@ -70,13 +70,13 @@ LANE_LABEL_GAP = 5.0
 LANE_LABEL_STRIDES = (2, 3, 4, 6, 8, 12)
 # 面板最矮多高。字号一放大就得跟着长高：坐标轴刻度是按像素高度排的，绘图区不
 # 变而字变大，几个刻度会直接叠在一起（实测 14 pt 时 12000/10000/8000 糊成一团）。
-MIN_PANEL_H = 200
+MIN_PANEL_H = 190
 
 
 def _style_plot(widget: pg.PlotWidget) -> None:
     widget.setBackground(PLOT_BG)
     plot_item = widget.getPlotItem()
-    plot_item.showGrid(x=True, y=True, alpha=0.12)
+    plot_item.showGrid(x=True, y=True, alpha=0.14)
     for name in ("left", "bottom"):
         axis = plot_item.getAxis(name)
         axis.setPen(pg.mkPen(AXIS_PEN))
@@ -112,22 +112,13 @@ def _swatch_pixmap(color: str, fill_rgba=None, dashed: bool = False) -> QPixmap:
 
 
 class LegendStrip(QWidget):
-    """画在坐标区**外**的图例条。
+    """画在坐标区**外**的图例条，尾部可挂紧凑操作按钮。"""
 
-    pyqtgraph 的 addLegend 固定压在绘图区右上角，泳道一多，最右边几个 L# 分区
-    标签就被它盖死（9 泳道时 L8/L9 已经完全读不出来），泳道越多压得越狠。信息
-    不能丢，那就把它整个挪出坐标区——横排一行小色块，无论多少泳道都不遮挡。
-
-    顺带绕开了 LegendItem 的老坑：它画样例时直接读 item.opts，把 InfiniteLine /
-    FillBetweenItem 塞进去会在 paint 里抛 AttributeError，连带整张图画不出来。
-    这里的色块是自己画的 QPixmap，和绘图项没有任何耦合。
-    """
-
-    def __init__(self, entries, parent=None) -> None:
+    def __init__(self, entries, trailing_widget=None, parent=None) -> None:
         super().__init__(parent)
         self._labels: list[QLabel] = []
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 0, 4, 0)
+        layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(4)
         for color, fill_rgba, dashed, text in entries:
             swatch = QLabel()
@@ -140,6 +131,8 @@ class LegendStrip(QWidget):
             layout.addWidget(label)
             layout.addSpacing(6)
         layout.addStretch(1)
+        if trailing_widget is not None:
+            layout.addWidget(trailing_widget)
         self.refresh_font()
 
     def refresh_font(self) -> None:
@@ -151,10 +144,12 @@ class LegendStrip(QWidget):
             label.setFont(font)
 
 
-def _with_legend(plot: pg.PlotWidget, entries) -> tuple[QWidget, LegendStrip]:
+def _with_legend(
+    plot: pg.PlotWidget, entries, trailing_widget=None
+) -> tuple[QWidget, LegendStrip]:
     """把绘图控件和它的图例条竖着摞成一个整体，供 splitter 使用。"""
     box = QWidget()
-    strip = LegendStrip(entries)
+    strip = LegendStrip(entries, trailing_widget=trailing_widget)
     layout = QVBoxLayout(box)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(2)
@@ -207,6 +202,8 @@ class ProfilePanel(QWidget):
         self._col_curve = self._col_plot.plot(
             pen=pg.mkPen(ACCENT, width=2), name="列平均信号"
         )
+        # 顶部留白锚点：自动量程时永远给 L# 泳道标签留出峰顶上方的专属空间
+        self._col_headroom = self._col_plot.plot([], [], pen=pg.mkPen(0, 0, 0, 1))
         self._col_plot.setToolTip(COLUMN_TIP)
         # 图例只说"这个颜色是什么"。怎么加 / 怎么删挂在图的 tooltip 里了，图例里
         # 再写一遍就是同一句话在同一张图上出现两次。
@@ -230,32 +227,26 @@ class ProfilePanel(QWidget):
             (ACCENT_DIM, FILL_BRUSH, False, "积分区间（条带）"),
         ]
 
-        # 左图的双击让给"添加分隔线"了，复位只剩这个按钮（RectMode 下误框选
-        # 之后总得有条退路，角落那个 A 按钮太小）
         reset_button = QPushButton("复位视图")
+        reset_button.setObjectName("compactButton")
+        reset_button.setIcon(icons.icon("reset", theme.TEXT_DIM, 13))
         reset_button.setToolTip("把两张剖面图恢复为自动缩放（框选放大后用它退出）")
         reset_button.clicked.connect(self.reset_views)
-        # 这里以前还有一行"双击加分隔线 · 拖动微调 · 右键删除"的说明，占掉一整行
-        # 高度。操作说明统一收在左图的 tooltip 里，面板上不再常驻。
-        bar = QHBoxLayout()
-        bar.setContentsMargins(0, 0, 0, 0)
-        bar.setSpacing(8)
-        bar.addStretch(1)
-        bar.addWidget(reset_button)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         col_box, col_legend = _with_legend(self._col_plot, col_entries)
-        lane_box, lane_legend = _with_legend(self._lane_plot, lane_entries)
+        lane_box, lane_legend = _with_legend(
+            self._lane_plot, lane_entries, trailing_widget=reset_button
+        )
         self._legends = (col_legend, lane_legend)
         splitter.addWidget(col_box)
         splitter.addWidget(lane_box)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setContentsMargins(6, 4, 6, 4)
         layout.setSpacing(4)
         layout.addWidget(splitter, 1)
-        layout.addLayout(bar)
         self.setMinimumHeight(MIN_PANEL_H)
         # 装在 scene 上而不是 ViewBox 上：分隔线（InfiniteLine）压在 ViewBox
         # 上面，装 ViewBox 会漏掉正好点在线上的那些事件，而右键删除偏偏只发生
@@ -458,7 +449,19 @@ class ProfilePanel(QWidget):
             self._roi_x = float(roi_x)
             self._roi_w = float(roi_width)
             x = self._roi_x + np.arange(self._profile.size, dtype=float)
-            self._col_curve.setData(x, self._profile)
+            y_min = float(self._profile.min())
+            y_max = float(self._profile.max())
+            span = max(y_max - y_min, 1.0)
+            self._col_curve.setData(
+                x,
+                self._profile,
+                fillLevel=y_min,
+                fillBrush=pg.mkBrush(56, 189, 248, 24),
+            )
+            self._col_headroom.setData(
+                [self._roi_x, self._roi_x + self._roi_w],
+                [y_min, y_max + span * 0.34],
+            )
             self._rebuild_lines(separators)
             self._rebuild_regions()
             self._col_plot.getPlotItem().enableAutoRange()
@@ -469,7 +472,8 @@ class ProfilePanel(QWidget):
         self._updating = True
         try:
             self._profile = None
-            self._col_curve.setData([], [])
+            self._col_curve.setData([], [], fillLevel=None, fillBrush=None)
+            self._col_headroom.setData([], [])
             self._rebuild_lines([])
             self._rebuild_regions()
         finally:
@@ -529,7 +533,10 @@ class ProfilePanel(QWidget):
             return
         positions = sorted(float(line.value()) for line in self._sep_lines)
         bounds = [self._roi_x, *positions, self._roi_x + self._roi_w]
-        y_top = float(self._profile.max()) if self._profile.size else 1.0
+        y_min = float(self._profile.min()) if self._profile.size else 0.0
+        y_max = float(self._profile.max()) if self._profile.size else 1.0
+        span = max(y_max - y_min, 1.0)
+        label_y = y_max + span * 0.30
         for index in range(len(bounds) - 1):
             a, b = bounds[index], bounds[index + 1]
             region = pg.LinearRegionItem(
@@ -543,9 +550,14 @@ class ProfilePanel(QWidget):
                 region_line.setMovable(False)
             self._col_plot.addItem(region)
             self._regions.append(region)
-            label = pg.TextItem(text=f"L{index + 1}", color=LANE_LABEL, anchor=(0.5, 0.0))
+            label = pg.TextItem(
+                text=f"L{index + 1}",
+                color=LANE_LABEL,
+                anchor=(0.5, 0.0),
+                fill=pg.mkBrush(15, 18, 23, 185),
+            )
             self._apply_label_font(label)
-            label.setPos((a + b) / 2.0, y_top)
+            label.setPos((a + b) / 2.0, label_y)
             # ignoreBounds：标签的宽度不许参与自动量程。参与的话"改文案 → 量程变
             # → 每像素的数据单位变 → 再评一次降级"会绕成一个环。
             self._col_plot.addItem(label, ignoreBounds=True)

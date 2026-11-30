@@ -27,6 +27,7 @@ import html
 from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -36,7 +37,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from . import theme
+from . import icons, theme
 from .widgets import ElidedLabel
 
 SEVERITY_ERROR = "error"
@@ -46,6 +47,11 @@ SEVERITY_INFO = "info"
 RANK = {SEVERITY_INFO: 0, SEVERITY_WARNING: 1, SEVERITY_ERROR: 2}
 LABELS = {SEVERITY_ERROR: "严重", SEVERITY_WARNING: "警告", SEVERITY_INFO: "提示"}
 ICONS = {SEVERITY_ERROR: "⛔", SEVERITY_WARNING: "⚠", SEVERITY_INFO: "ⓘ"}
+ICON_NAMES = {
+    SEVERITY_ERROR: "diag_error",
+    SEVERITY_WARNING: "diag_warning",
+    SEVERITY_INFO: "diag_info",
+}
 COLORS = {
     SEVERITY_ERROR: theme.ERROR,
     SEVERITY_WARNING: theme.WARN,
@@ -54,8 +60,8 @@ COLORS = {
 
 DISMISS_TEXT = "我知道了"
 RESTORE_TEXT = "重新查看"
-DETAIL_SHOW = "详情 ▾"
-DETAIL_HIDE = "收起 ▴"
+DETAIL_SHOW = "详情"
+DETAIL_HIDE = "收起"
 
 # 详情区最多吃掉多少高度，再长就自己滚——诊断条不能把画布挤没了。
 # 两个值：用户**主动**点开时给足（他就是来读的）；``error`` 自动展开时只给一
@@ -105,16 +111,19 @@ class DiagnosticsBar(QFrame):
 
         self._icon = QLabel()
         self._icon.setObjectName("diagIcon")
+        self._icon.setFixedSize(16, 16)
+        self._icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._chip = QLabel()
         self._chip.setObjectName("diagChip")
         self._text = ElidedLabel()
         self._text.setObjectName("diagText")
 
         self._detail_button = QPushButton(DETAIL_SHOW)
-        self._detail_button.setFlat(True)
+        self._detail_button.setObjectName("compactButton")
+        self._detail_button.setIcon(icons.icon("chevron_down", theme.TEXT_DIM, 12))
         self._detail_button.clicked.connect(self._toggle_detail)
         self._dismiss_button = QPushButton(DISMISS_TEXT)
-        self._dismiss_button.setFlat(True)
+        self._dismiss_button.setObjectName("compactButton")
         self._dismiss_button.clicked.connect(self._on_dismiss_clicked)
 
         header = QHBoxLayout()
@@ -144,8 +153,8 @@ class DiagnosticsBar(QFrame):
         self._scroll.setVisible(False)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 4, 8, 4)
-        layout.setSpacing(4)
+        layout.setContentsMargins(10, 5, 10, 5)
+        layout.setSpacing(5)
         layout.addLayout(header)
         layout.addWidget(self._scroll)
 
@@ -284,7 +293,7 @@ class DiagnosticsBar(QFrame):
             self.setStyleSheet(_style(color))
 
         if dismissed:
-            self._icon.setText("○")
+            self._icon.setPixmap(icons.badge_pixmap("diag_muted", color, 15))
             self._chip.setVisible(False)
             count = len([e for e in self._entries if e.severity != SEVERITY_INFO])
             self._text.setText(
@@ -300,13 +309,15 @@ class DiagnosticsBar(QFrame):
         self._dismiss_button.setText(DISMISS_TEXT)
         if severity is None:
             # 通过：一行淡色确认，没有任何按钮，不打扰
-            self._icon.setText("✓")
+            self._icon.setPixmap(icons.badge_pixmap("diag_ok", color, 15))
             self._chip.setVisible(False)
             self._text.setText(self._summary)
             self._detail_button.setVisible(bool(self._entries))
             self._dismiss_button.setVisible(False)
         else:
-            self._icon.setText(ICONS[severity])
+            self._icon.setPixmap(
+                icons.badge_pixmap(ICON_NAMES.get(severity, "diag_info"), color, 15)
+            )
             self._chip.setVisible(True)
             self._chip.setText(LABELS[severity])
             self._text.setText(self._summary)
@@ -314,6 +325,9 @@ class DiagnosticsBar(QFrame):
             self._dismiss_button.setVisible(True)
         expanded = self.wants_detail()
         self._detail_button.setText(DETAIL_HIDE if expanded else DETAIL_SHOW)
+        self._detail_button.setIcon(
+            icons.icon("chevron_up" if expanded else "chevron_down", theme.TEXT_DIM, 12)
+        )
         self._detail.setText(self._detail_html())
         self._scroll.setMaximumHeight(
             DETAIL_MAX_H if self._expanded else DETAIL_PEEK_H
@@ -331,8 +345,7 @@ class DiagnosticsBar(QFrame):
             if entry.title not in self._summary:
                 head = (
                     f'<span style="color:{tint};font-weight:600;">'
-                    f"{ICONS.get(entry.severity, '')} "
-                    f"{LABELS.get(entry.severity, '')}·{html.escape(entry.title)}"
+                    f"[{LABELS.get(entry.severity, '')}] {html.escape(entry.title)}"
                     f"</span><br>"
                 )
             rows.append(
@@ -343,23 +356,22 @@ class DiagnosticsBar(QFrame):
 
 
 def _style(color: str) -> str:
-    """整条的强调色随严重度走：左边框 + 图标 + 徽标是同一个色。"""
+    """整条的强调色随严重度走：左边框 + 浅色背景条 + 徽标同源着色。"""
+    qcolor = QColor(color)
+    r, g, b = qcolor.red(), qcolor.green(), qcolor.blue()
     return f"""
 QFrame#diagnosticsBar {{
-    background: {theme.BG_PANEL};
+    background: rgba({r}, {g}, {b}, 22);
     border: none;
     border-left: 3px solid {color};
-    border-bottom: 1px solid {theme.BG_BASE};
-}}
-QLabel#diagIcon {{
-    color: {color};
-    font-size: 13px;
+    border-bottom: 1px solid {theme.BORDER};
 }}
 QLabel#diagChip {{
     color: {color};
-    border: 1px solid {color};
-    border-radius: 3px;
-    padding: 0 5px;
+    background: rgba({r}, {g}, {b}, 28);
+    border: 1px solid rgba({r}, {g}, {b}, 125);
+    border-radius: 4px;
+    padding: 1px 6px;
     font-weight: 600;
 }}
 QLabel#diagText {{
@@ -367,14 +379,16 @@ QLabel#diagText {{
 }}
 QFrame#diagnosticsBar QPushButton {{
     color: {theme.TEXT_DIM};
-    background: transparent;
+    background: rgba(255, 255, 255, 10);
     border: 1px solid {theme.BORDER};
-    padding: 2px 10px;
-    min-height: 14px;
+    border-radius: 5px;
+    padding: 2px 9px;
+    min-height: 16px;
 }}
 QFrame#diagnosticsBar QPushButton:hover {{
-    color: {theme.TEXT};
+    color: {theme.TEXT_BRIGHT};
     border-color: {theme.ACCENT_DIM};
+    background: rgba(255, 255, 255, 20);
 }}
 """
 

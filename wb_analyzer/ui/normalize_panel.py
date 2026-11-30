@@ -5,20 +5,20 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
     QComboBox,
-    QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
-    QRadioButton,
     QSpinBox,
+    QSplitter,
     QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
@@ -34,7 +34,7 @@ from ..normalize import (
     coerce_band_pick,
     origin_label,
 )
-from . import theme
+from . import icons, theme
 from .tablefmt import NumberDelegate, full_precision
 from .widgets import ElidedLabel
 
@@ -61,10 +61,12 @@ RESULT_NOTE_COLUMN = 6
 CROSS_ORIGIN_BG = QColor(72, 30, 32)
 CROSS_ORIGIN_FG = QColor("#ff8a80")
 NOTE_FG = QColor(theme.WARN)
+FOLD_FG = QColor(theme.ACCENT_HOVER)
 
 KIND_LC_LABEL = "内参 LC"
 KIND_TARGET_LABEL = "目标蛋白"
 DEFAULT_RESULT_HINT = "尚无归一化结果。加入同组的内参与目标后自动计算。"
+DEFAULT_SOURCE_HINT = "当前膜：尚未定量（先框选 ROI 或点「自动检测」）"
 
 
 def kind_to_label(kind: str) -> str:
@@ -134,8 +136,6 @@ def _make_table(headers: list[str]) -> QTableWidget:
     table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
     table.setAlternatingRowColors(True)
     table.verticalHeader().setVisible(False)
-    # 按内容取列宽 + 行高跟字体走：固定列宽在 400 px 的停靠区里必然要横向滚动，
-    # 而这两张表的列大多只有两三个字
     table.verticalHeader().setSectionResizeMode(
         QHeaderView.ResizeMode.ResizeToContents
     )
@@ -162,11 +162,7 @@ def _numeric_item(value: float | int | None, tooltip: str = "") -> QTableWidgetI
 
 
 def _short_note(note: str) -> str:
-    """备注列里的短判词：完整原因在下方警告栏与 tooltip 里，单元格只放结论。
-
-    "背景口径不一致（内参 ROI 基线 / 目标 局部背景）" 塞进一列必然被截断成
-    "背景口…"，那还不如只写前半句——判词要一眼看全，细节另有地方看。
-    """
+    """备注列里的短判词：完整原因在下方警告栏与 tooltip 里，单元格只放结论。"""
     text = str(note or "")
     if len(text) <= 14:
         return text
@@ -208,23 +204,53 @@ class NormalizePanel(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._updating = False
+        self._last_suggested = ""
+        self._last_rows: list = []
 
-        entry_box = QGroupBox("定量录入")
-        kind_row = QHBoxLayout()
-        self._lc_radio = QRadioButton(KIND_LC_LABEL)
-        self._target_radio = QRadioButton(KIND_TARGET_LABEL)
+        entry_box = QGroupBox("① 录入当前膜")
+        self._source_chip = ElidedLabel(DEFAULT_SOURCE_HINT)
+        self._source_chip.setObjectName("sourceChip")
+
+        self._lc_radio = QPushButton(KIND_LC_LABEL)
+        self._lc_radio.setObjectName("segLeft")
+        self._lc_radio.setCheckable(True)
         self._lc_radio.setChecked(True)
+        self._target_radio = QPushButton(KIND_TARGET_LABEL)
+        self._target_radio.setObjectName("segRight")
+        self._target_radio.setCheckable(True)
         group = QButtonGroup(self)
+        group.setExclusive(True)
         group.addButton(self._lc_radio)
         group.addButton(self._target_radio)
-        kind_row.addWidget(self._lc_radio)
-        kind_row.addWidget(self._target_radio)
-        kind_row.addStretch(1)
+
+        kind_row = QHBoxLayout()
+        kind_row.setSpacing(0)
+        kind_label = QLabel("类型")
+        kind_label.setObjectName("dimHint")
+        kind_row.addWidget(kind_label)
+        kind_row.addSpacing(8)
+        kind_row.addWidget(self._lc_radio, 1)
+        kind_row.addWidget(self._target_radio, 1)
 
         self._protein_edit = QLineEdit("Actin")
-        self._protein_edit.setPlaceholderText("如 Actin / GAPDH / PAD4")
+        self._protein_edit.setPlaceholderText("Actin / GAPDH / PAD4")
         self._group_edit = QLineEdit("默认")
-        self._group_edit.setPlaceholderText("同组目标与内参会自动配对")
+        self._group_edit.setPlaceholderText("同组自动配对")
+
+        fields_grid = QGridLayout()
+        fields_grid.setContentsMargins(0, 0, 0, 0)
+        fields_grid.setHorizontalSpacing(6)
+        fields_grid.setVerticalSpacing(6)
+        p_label = QLabel("蛋白")
+        p_label.setObjectName("dimHint")
+        g_label = QLabel("分组")
+        g_label.setObjectName("dimHint")
+        fields_grid.addWidget(p_label, 0, 0)
+        fields_grid.addWidget(self._protein_edit, 0, 1)
+        fields_grid.addWidget(g_label, 0, 2)
+        fields_grid.addWidget(self._group_edit, 0, 3)
+        fields_grid.setColumnStretch(1, 3)
+        fields_grid.setColumnStretch(3, 2)
 
         # 双条带按位置取，不按强弱：想要的那个修饰态分子量不变，亮度会变
         self._pick_combo = QComboBox()
@@ -233,28 +259,35 @@ class NormalizePanel(QWidget):
         self._pick_combo.setToolTip(BAND_PICK_TIP)
         self._pick_combo.currentIndexChanged.connect(self._on_pick_combo_changed)
 
-        form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        form.addRow("类型", kind_row)
-        form.addRow("蛋白名", self._protein_edit)
-        form.addRow("分组", self._group_edit)
-        form.addRow("条带", self._pick_combo)
-        add_button = QPushButton("加入历史")
+        add_button = QPushButton("加入配对列表")
+        add_button.setObjectName("accentButton")
         add_button.setToolTip("把当前定量结果按上面的类型 / 蛋白名 / 分组存入历史（输入框内按回车同样生效）")
         add_button.clicked.connect(self.addRequested)
-        # 非对话框里 setDefault 无效，显式接回车
         self._protein_edit.returnPressed.connect(self.addRequested)
         self._group_edit.returnPressed.connect(self.addRequested)
-        entry_layout = QVBoxLayout(entry_box)
-        entry_layout.addLayout(form)
-        entry_layout.addWidget(add_button)
 
-        history_box = QGroupBox("历史记录")
+        action_row = QHBoxLayout()
+        action_row.setSpacing(6)
+        pick_label = QLabel("条带")
+        pick_label.setObjectName("dimHint")
+        action_row.addWidget(pick_label)
+        action_row.addWidget(self._pick_combo, 1)
+        action_row.addWidget(add_button)
+
+        entry_layout = QVBoxLayout(entry_box)
+        entry_layout.setSpacing(6)
+        entry_layout.addWidget(self._source_chip)
+        entry_layout.addLayout(kind_row)
+        entry_layout.addLayout(fields_grid)
+        entry_layout.addLayout(action_row)
+
+        history_box = QGroupBox("② 已录入膜（双击可改）")
         history_box.setToolTip(
             "每一行是一次定量的结果。类型 / 名称 / 分组 / 条带这四列双击就能改，"
             "改完只重新聚合，不重新定量。"
         )
         self.history_table = _make_table(HISTORY_HEADERS)
+        self.history_table.setMinimumHeight(72)
         self.history_table.setEditTriggers(
             QAbstractItemView.EditTrigger.DoubleClicked
             | QAbstractItemView.EditTrigger.EditKeyPressed
@@ -265,67 +298,119 @@ class NormalizePanel(QWidget):
         self.history_table.setItemDelegateForColumn(
             HISTORY_PICK_COLUMN, BandPickDelegate(self.history_table)
         )
-        # "只取上面那条"被截成"只取上面…"就分不出上下了，这列按内容给宽度
         self.history_table.horizontalHeader().setSectionResizeMode(
             HISTORY_PICK_COLUMN, QHeaderView.ResizeMode.ResizeToContents
         )
         self.history_table.itemChanged.connect(self._on_history_item_changed)
         history_buttons = QHBoxLayout()
-        delete_button = QPushButton("删除选中")
+        history_buttons.setSpacing(5)
+        delete_button = QPushButton("删除")
+        delete_button.setObjectName("compactButton")
+        delete_button.setIcon(icons.icon("trash", theme.TEXT_DIM, 13))
         delete_button.setToolTip("删除选中的历史记录（表格聚焦时可直接按 Delete，可撤销）")
-        export_lc_button = QPushButton("导出内参 CSV")
-        import_lc_button = QPushButton("导入内参 CSV")
+        export_lc_button = QPushButton("导出内参")
+        export_lc_button.setObjectName("compactButton")
+        import_lc_button = QPushButton("导入内参")
+        import_lc_button.setObjectName("compactButton")
         delete_button.clicked.connect(self._request_delete)
         export_lc_button.clicked.connect(self.exportLcRequested)
         import_lc_button.clicked.connect(self.importLcRequested)
         history_buttons.addWidget(delete_button)
         history_buttons.addStretch(1)
-        history_buttons.addWidget(export_lc_button)
         history_buttons.addWidget(import_lc_button)
+        history_buttons.addWidget(export_lc_button)
         history_layout = QVBoxLayout(history_box)
-        history_layout.addWidget(self.history_table)
+        history_layout.setSpacing(6)
+        history_layout.addWidget(self.history_table, 1)
         history_layout.addLayout(history_buttons)
         delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.history_table)
         delete_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         delete_shortcut.activated.connect(self._request_delete)
 
-        result_box = QGroupBox("归一化结果（同组目标 ÷ 内参）")
+        result_box = QGroupBox("③ 归一化结果（目标 ÷ 内参）")
         self._control_spin = QSpinBox()
         self._control_spin.setRange(1, 24)
         self._control_spin.setValue(1)
         self._control_spin.setToolTip("fold change 的分母泳道（该泳道 fold change = 1）")
         self._control_spin.valueChanged.connect(self.controlLaneChanged)
         control_row = QHBoxLayout()
-        control_row.addWidget(QLabel("对照泳道"))
+        control_row.setSpacing(5)
+        ctrl_label = QLabel("基准泳道")
+        ctrl_label.setObjectName("dimHint")
+        copy_norm_button = QPushButton("复制")
+        copy_norm_button.setObjectName("compactButton")
+        copy_norm_button.setIcon(icons.icon("copy", theme.TEXT_DIM, 13))
+        copy_norm_button.setToolTip("复制全部归一化结果为 TSV，可直接粘贴到 Prism / Excel")
+        copy_norm_button.clicked.connect(self.copy_results)
+        export_norm_button = QPushButton("导出 CSV")
+        export_norm_button.setObjectName("compactButton")
+        export_norm_button.setIcon(icons.icon("export_data", theme.TEXT_DIM, 13))
+        export_norm_button.clicked.connect(self.exportNormalizedRequested)
+        control_row.addWidget(ctrl_label)
         control_row.addWidget(self._control_spin)
         control_row.addStretch(1)
+        control_row.addWidget(copy_norm_button)
+        control_row.addWidget(export_norm_button)
+
         self.result_table = _make_table(RESULT_HEADERS)
+        self.result_table.setMinimumHeight(88)
         self.result_table.setItemDelegate(NumberDelegate(self.result_table))
-        # 备注是"这行能不能用"的判词，宁可让表格横向滚动也不能把它截掉
         result_header = self.result_table.horizontalHeader()
         result_header.setStretchLastSection(False)
         result_header.setSectionResizeMode(
             RESULT_NOTE_COLUMN, QHeaderView.ResizeMode.ResizeToContents
         )
-        export_norm_button = QPushButton("导出归一化 CSV")
-        export_norm_button.clicked.connect(self.exportNormalizedRequested)
-        # 单行省略而不是自动折行：这条提示可能把每条历史记录的警告都串进来，
-        # wordWrap 之后它会长成一段话、把下面的结果表挤没
         self._result_hint = ElidedLabel(DEFAULT_RESULT_HINT)
+        self._result_hint.setObjectName("dimHint")
         result_layout = QVBoxLayout(result_box)
+        result_layout.setSpacing(6)
         result_layout.addLayout(control_row)
         result_layout.addWidget(self._result_hint)
-        result_layout.addWidget(self.result_table)
-        result_layout.addWidget(export_norm_button)
+        result_layout.addWidget(self.result_table, 1)
+
+        tables_splitter = QSplitter(Qt.Orientation.Vertical)
+        tables_splitter.setChildrenCollapsible(False)
+        tables_splitter.addWidget(history_box)
+        tables_splitter.addWidget(result_box)
+        tables_splitter.setStretchFactor(0, 2)
+        tables_splitter.setStretchFactor(1, 3)
+        tables_splitter.setSizes([145, 235])
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(8)
+        layout.setSpacing(6)
         layout.addWidget(entry_box)
-        layout.addWidget(history_box, 1)
-        layout.addWidget(result_box, 2)
+        layout.addWidget(tables_splitter, 1)
 
     # ------------------------------------------------------------------ 取值 / 设值
+
+    def set_current_source_info(
+        self, title: str, lane_count: int, origin_text: str, ready: bool
+    ) -> None:
+        if not ready:
+            self._source_chip.setText(DEFAULT_SOURCE_HINT)
+            self._source_chip.setStyleSheet("")
+            return
+        name = title or "当前图像"
+        origin_part = f" · {origin_text}" if origin_text else ""
+        self._source_chip.setText(f"当前膜：{name} · {lane_count} 个泳道{origin_part}")
+        self._source_chip.setStyleSheet(
+            f"color: {theme.TEXT}; border-color: {theme.ACCENT_DIM};"
+        )
+
+    def suggest_protein_name(self, name: str) -> None:
+        """若用户未手改过蛋白名，填入从文件名提取的建议名。"""
+        clean = str(name or "").strip()
+        if not clean:
+            return
+        current = self._protein_edit.text().strip()
+        if current in ("", "Actin", self._last_suggested):
+            self._protein_edit.setText(clean)
+        self._last_suggested = clean
+
+    def focus_protein_input(self) -> None:
+        self._protein_edit.setFocus()
+        self._protein_edit.selectAll()
 
     def kind(self) -> str:
         return "loading_control" if self._lc_radio.isChecked() else "target"
@@ -374,11 +459,7 @@ class NormalizePanel(QWidget):
         origins: list | None = None,
         pick_tips: list | None = None,
     ) -> None:
-        """origins 与 entries 一一对应，是每条记录的背景口径标签（可缺省）。
-
-        pick_tips 是“条带”列的额外提示（例如某些泳道只检出一条带、策略在那里
-        不生效），追加在通用说明后面。
-        """
+        """origins 与 entries 一一对应，是每条记录的背景口径标签（可缺省）。"""
         origins = list(origins or [])
         pick_tips = list(pick_tips or [])
         self._updating = True
@@ -413,21 +494,15 @@ class NormalizePanel(QWidget):
             self._updating = False
 
     def set_rows(self, rows: list) -> None:
-        """填归一化结果表。
-
-        按泳道号配对后，只在一侧出现的泳道也会成行，其目标 / 内参值为
-        ``None``——那是"这个泳道没配上"，得显示成“—”并带上原因，不能当成
-        数字去 float()。
-
-        跨背景口径的行整行标红：核心层直接拒绝给出比值，这是"这行不能用"，
-        不是"仅供参考"。只挂 tooltip 等于没说——得悬停才看得见。
-        """
-        self.result_table.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
+        """填归一化结果表。"""
+        self._last_rows = list(rows or [])
+        self.result_table.setRowCount(len(self._last_rows))
+        has_any_note = False
+        for row_index, row in enumerate(self._last_rows):
             note = getattr(row, "note", "") or ""
+            if note:
+                has_any_note = True
             cross = is_cross_origin(row)
-            # 标记放最左列：面板窄的时候右边的备注列要横向滚动才看得到，而
-            # "这行不能用"必须在第一眼里，不能只靠颜色（也照顾色觉障碍）
             self.result_table.setItem(
                 row_index, 0, _text_item(("⛔ " + row.group) if cross else row.group, note)
             )
@@ -451,11 +526,25 @@ class NormalizePanel(QWidget):
             normalized = None if row.normalized is None else round(float(row.normalized), 4)
             self.result_table.setItem(row_index, 4, _numeric_item(normalized, note))
             fold = None if row.fold_change is None else round(float(row.fold_change), 4)
-            self.result_table.setItem(row_index, 5, _numeric_item(fold, note))
+            fold_item = _numeric_item(fold, note)
+            if not cross and fold is not None:
+                font = fold_item.font()
+                font.setBold(True)
+                fold_item.setFont(font)
+                fold_item.setForeground(FOLD_FG)
+            self.result_table.setItem(row_index, 5, fold_item)
             note_item = _text_item(_short_note(note), note)
             self.result_table.setItem(row_index, RESULT_NOTE_COLUMN, note_item)
             self._paint_row(row_index, cross, bool(note))
-        # 可见性统一交给 set_diagnosis：有结果但有警告时提示也得露出来
+        # 全表健康无备注时隐藏备注列，让 Fold Change 在窄停靠栏里完整露出
+        self.result_table.setColumnHidden(RESULT_NOTE_COLUMN, not has_any_note)
+        result_header = self.result_table.horizontalHeader()
+        result_header.setSectionResizeMode(
+            5,
+            QHeaderView.ResizeMode.ResizeToContents
+            if has_any_note
+            else QHeaderView.ResizeMode.Stretch,
+        )
 
     def _paint_row(self, row_index: int, cross_origin: bool, has_note: bool) -> None:
         for column in range(self.result_table.columnCount()):
@@ -478,12 +567,26 @@ class NormalizePanel(QWidget):
         ]
 
     def set_diagnosis(self, text: str | None) -> None:
-        """结果下方的提示：没结果时说原因，有结果但有泳道没配上时给警告。
-
-        ``ElidedLabel`` 自己把全文挂进 tooltip，界面上只占一行。
-        """
+        """结果下方的提示：没结果时说原因，有结果但有泳道没配上时给警告。"""
         self._result_hint.setText(text or DEFAULT_RESULT_HINT)
         self._result_hint.setVisible(bool(text) or self.result_table.rowCount() == 0)
+
+    def copy_results(self) -> None:
+        if not self._last_rows:
+            return
+        lines = ["\t".join(RESULT_HEADERS)]
+        for row in self._last_rows:
+            vals = [
+                str(row.group),
+                str(int(row.lane)),
+                "" if row.target is None else str(float(row.target)),
+                "" if row.loading_control is None else str(float(row.loading_control)),
+                "" if row.normalized is None else str(round(float(row.normalized), 6)),
+                "" if row.fold_change is None else str(round(float(row.fold_change), 6)),
+                str(getattr(row, "note", "") or ""),
+            ]
+            lines.append("\t".join(vals))
+        QGuiApplication.clipboard().setText("\n".join(lines))
 
     # ------------------------------------------------------------------ 编辑 / 删除
 

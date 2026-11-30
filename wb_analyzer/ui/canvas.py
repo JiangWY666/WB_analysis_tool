@@ -24,6 +24,8 @@ from PySide6.QtGui import (
     QTransform,
 )
 from PySide6.QtWidgets import (
+    QFrame,
+    QGraphicsEllipseItem,
     QGraphicsItem,
     QGraphicsLineItem,
     QGraphicsPixmapItem,
@@ -31,11 +33,13 @@ from PySide6.QtWidgets import (
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QGraphicsView,
+    QHBoxLayout,
     QMenu,
     QStyle,
+    QToolButton,
 )
 
-from . import errorlog, theme
+from . import errorlog, icons, theme
 
 # 配色统一取自 theme，本模块只做 QColor 转换
 ROI_COLOR = QColor(theme.ROI_LINE)
@@ -52,17 +56,19 @@ BAND_SELECT_COLOR = QColor(theme.SELECT)
 BAND_SELECT_FILL = QColor(*theme.SELECT_FILL_RGBA)
 GUIDE_COLOR = QColor(*theme.GUIDE_RGBA)
 CANVAS_BG_COLOR = QColor(theme.CANVAS_BG)
-EMPTY_HINT_COLOR = QColor(theme.TEXT_FAINT)
+EMPTY_HINT_COLOR = QColor(theme.TEXT_DIM)
 EMPTY_HINT = "打开或拖入 WB 图片（PNG / JPG / BMP / TIF）"
-LABEL_PLATE_COLOR = QColor(18, 20, 23, 215)
+LABEL_PLATE_COLOR = QColor(13, 17, 24, 232)
+LABEL_TEXT_COLOR = QColor(theme.TEXT_BRIGHT)
 LABELS_HIDDEN_HINT = "条带标签已隐藏（放大、悬停或选中可查看）"
+LABELS_USER_HIDDEN_HINT = "条带标签已手动隐藏（点击右下角「标签」恢复，悬停/选中仍显示）"
 LABELS_COMPACT_HINT = "标签已简化为泳道号（放大可看条带号）"
 UNUSED_BAND_TIP = (
     "当前条带策略未采用（虚线框）：它仍是真实测量，只是不计入该泳道合计。"
     "删除才会让它从图上和表里消失。"
 )
 CLEARANCE_FILL = QColor(theme.ROI_LINE)
-CLEARANCE_FILL.setAlpha(70)
+CLEARANCE_FILL.setAlpha(45)
 CLEARANCE_TIP = (
     "斜纹带 = ROI 自检要求的边缘留白。条带框伸进这条带子，"
     "说明这一侧没有干净背景可以锚基线——把 ROI 这条边往外挪到斜纹空出来为止。"
@@ -74,13 +80,13 @@ SEPARATOR_FLAG_COLOR = QColor(theme.ERROR)
 # 画布标注的基准线宽（设备像素）。界面设置里调的是**倍数**，整族一起缩放，
 # 族内的比例恒定——"被点名的分隔线更粗"、"选中的条带框更粗"这两个区分靠的就是
 # 比例，做成可调的绝对像素会让它们在某些取值下失效。
-ROI_WIDTH = 2.0
-BAND_WIDTH = 1.5
-BAND_HOVER_WIDTH = 2.5
-BAND_SELECT_WIDTH = 3.0
-SEPARATOR_WIDTH = 3.0
-SEPARATOR_FOCUS_WIDTH = 4.0
-SEPARATOR_FLAG_WIDTH = 5.0
+ROI_WIDTH = 1.75
+BAND_WIDTH = 1.4
+BAND_HOVER_WIDTH = 2.2
+BAND_SELECT_WIDTH = 2.8
+SEPARATOR_WIDTH = 2.0
+SEPARATOR_FOCUS_WIDTH = 3.0
+SEPARATOR_FLAG_WIDTH = 4.2
 
 # ROI 自检角标：屏幕像素，随缩放恒定
 FLAG_PX = 11.0
@@ -90,7 +96,7 @@ FLAG_FONT_PT = 7
 TILT_GUIDE_OVERHANG = 12.0
 TILT_GUIDE_CAP = 6.0
 
-HANDLE_PX = 8.0
+HANDLE_PX = 7.5
 HIT_PX = 7.0
 MIN_ROI_PX = 3.0
 SEP_MARGIN = 2.0
@@ -98,8 +104,9 @@ EMIT_INTERVAL = 0.03
 
 # 条带标签排布（全部是设备像素：标签用 ItemIgnoresTransformations，屏幕尺寸恒定）
 LABEL_FONT_PT = 8
-LABEL_PAD_X = 3.0
-LABEL_PAD_Y = 1.0
+LABEL_PAD_LEFT = 7.0
+LABEL_PAD_RIGHT = 4.5
+LABEL_PAD_Y = 1.5
 LABEL_MARGIN = 4.0  # 标签与条带框之间的空隙
 LABEL_ROW_GAP = 3.0  # 错行时上下两行标签之间留的空隙（行距 = 标签高 + 它）
 MAX_LABEL_ROWS = 2  # 最多错两行，再挤就整批隐藏
@@ -160,12 +167,7 @@ def _handle_anchor(rect: QRectF, handle_id: str) -> QPointF:
 
 
 class BandLabelItem(QGraphicsSimpleTextItem):
-    """条带标签：深色底板 + 彩色文字，缩放时屏幕尺寸恒定。
-
-    没有底板的裸文字压在条带、分隔线和 ROI 填充上根本读不出来；底板还让
-    "标签是否互相压住"变成一个可以量出来的矩形问题（见
-    :meth:`BlotCanvas.band_label_rects`）。
-    """
+    """条带标签：深色毛玻璃胶囊底板 + 状态色竖条 + 亮白文字，缩放时屏幕尺寸恒定。"""
 
     def __init__(self, text: str, compact_text: str, color: QColor, font: QFont) -> None:
         super().__init__(text)
@@ -174,11 +176,12 @@ class BandLabelItem(QGraphicsSimpleTextItem):
         self.compact = False
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-        self.setBrush(QBrush(color))
+        self.setBrush(QBrush(LABEL_TEXT_COLOR))
         self.setFont(font)
         self.setZValue(LABEL_Z)
+        self._accent = QColor(color)
         self._border = QColor(color)
-        self._border.setAlpha(160)
+        self._border.setAlpha(140)
         self._forced = False
         self.shown = False
         """这一轮排布是否给它找到了不与别人相交的位置——可见性只看这一个字段。"""
@@ -195,7 +198,7 @@ class BandLabelItem(QGraphicsSimpleTextItem):
         """底板矩形（item 坐标 == 设备像素）。"""
         return (
             QGraphicsSimpleTextItem.boundingRect(self)
-            .adjusted(-LABEL_PAD_X, -LABEL_PAD_Y, LABEL_PAD_X, LABEL_PAD_Y)
+            .adjusted(-LABEL_PAD_LEFT, -LABEL_PAD_Y, LABEL_PAD_RIGHT, LABEL_PAD_Y)
         )
 
     def boundingRect(self) -> QRectF:  # noqa: N802 - Qt API
@@ -210,11 +213,21 @@ class BandLabelItem(QGraphicsSimpleTextItem):
         return self._forced
 
     def paint(self, painter, option, widget=None) -> None:
+        rect = self.plate_rect()
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(QPen(self._border, 1))
         painter.setBrush(QBrush(LABEL_PLATE_COLOR))
-        painter.drawRoundedRect(self.plate_rect(), 2.5, 2.5)
+        painter.drawRoundedRect(rect, 3.5, 3.5)
+        stripe = QRectF(
+            rect.left() + 2.0,
+            rect.top() + 2.5,
+            2.5,
+            max(2.0, rect.height() - 5.0),
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(self._accent))
+        painter.drawRoundedRect(stripe, 1.2, 1.2)
         painter.restore()
         super().paint(painter, option, widget)
 
@@ -423,6 +436,7 @@ class BlotCanvas(QGraphicsView):
     bandSelectionChanged = Signal(list)
     bandsDeleteRequested = Signal(list)
     zoomChanged = Signal(float)
+    guidesToggled = Signal(bool)
 
     MIN_SCALE = 0.05
     MAX_SCALE = 40.0
@@ -495,14 +509,14 @@ class BlotCanvas(QGraphicsView):
             self._scene.addItem(strip)
             self._clearance_items.append(strip)
 
-        self._handles: dict[str, QGraphicsRectItem] = {}
+        self._handles: dict[str, QGraphicsEllipseItem] = {}
         for handle_id in _HANDLE_IDS:
-            handle = QGraphicsRectItem(
+            handle = QGraphicsEllipseItem(
                 -HANDLE_PX / 2, -HANDLE_PX / 2, HANDLE_PX, HANDLE_PX
             )
             handle.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
-            handle.setPen(QPen(HANDLE_BORDER, 1))
-            handle.setBrush(QBrush(ROI_COLOR))
+            handle.setPen(QPen(ROI_COLOR, 1.5))
+            handle.setBrush(QBrush(QColor(theme.TEXT_BRIGHT)))
             handle.setZValue(12)
             handle.setVisible(False)
             self._scene.addItem(handle)
@@ -527,6 +541,7 @@ class BlotCanvas(QGraphicsView):
         self._ruler_items: list[QGraphicsLineItem] = []
         self._band_items: list[BandBoxItem] = []
         self._band_labels: list[BandLabelItem] = []
+        self._labels_user_visible = True
         self._labels_packed = True
         self._labels_compact = False
         self._label_roi_key: tuple | None = None
@@ -534,6 +549,7 @@ class BlotCanvas(QGraphicsView):
         self._label_relayout_pending = False
         self._updating_selection = False
         self._scene.selectionChanged.connect(self._on_scene_selection_changed)
+        self._build_hud()
         self._apply_tool_cursor()
 
     # ------------------------------------------------------------------ 图像
@@ -587,6 +603,7 @@ class BlotCanvas(QGraphicsView):
         self._guide_v.setLine(width / 2.0, 0, width / 2.0, height)
         self._update_guides()
         self.clear_ruler()
+        self._sync_hud()
         self.viewport().update()
         return not pixmap.isNull()
 
@@ -616,6 +633,7 @@ class BlotCanvas(QGraphicsView):
         self._update_guides()
         self._scene.setSceneRect(0, 0, 0, 0)
         self.setTransform(QTransform())
+        self._sync_hud()
         self.viewport().update()
         self.zoomChanged.emit(self.current_scale())
 
@@ -677,6 +695,7 @@ class BlotCanvas(QGraphicsView):
     def _on_scale_changed(self) -> None:
         """缩放变了：条带标签的屏幕尺寸不变、条带间距变了，必须重排一次。"""
         self._relayout_band_labels()
+        self._sync_hud()
         self.zoomChanged.emit(self.current_scale())
 
     def current_scale(self) -> float:
@@ -704,11 +723,127 @@ class BlotCanvas(QGraphicsView):
     def set_guides_visible(self, visible: bool) -> None:
         self._guides_on = bool(visible)
         self._update_guides()
+        self._sync_hud()
 
     def _update_guides(self) -> None:
         show = self._guides_on and self._image_ref is not None
         self._guide_h.setVisible(show)
         self._guide_v.setVisible(show)
+
+    def set_labels_visible(self, visible: bool) -> None:
+        self._labels_user_visible = bool(visible)
+        self._relayout_band_labels()
+        self._sync_hud()
+        self.viewport().update()
+
+    def labels_visible(self) -> bool:
+        return bool(self._labels_user_visible)
+
+    def _build_hud(self) -> None:
+        hud = QFrame(self.viewport())
+        hud.setObjectName("canvasHud")
+        layout = QHBoxLayout(hud)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.setSpacing(2)
+
+        def _hud_btn(text: str, icon_name: str, tip: str, checkable: bool = False) -> QToolButton:
+            btn = QToolButton(hud)
+            btn.setText(text)
+            btn.setIcon(icons.icon(icon_name, theme.TEXT_DIM, 14))
+            btn.setToolButtonStyle(
+                Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+                if text
+                else Qt.ToolButtonStyle.ToolButtonIconOnly
+            )
+            btn.setCheckable(checkable)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setToolTip(tip)
+            return btn
+
+        self._hud_labels_btn = _hud_btn(
+            "标签", "eye", "显示 / 隐藏画布条带标签（悬停或选中时仍会显示）", checkable=True
+        )
+        self._hud_labels_btn.setChecked(True)
+        self._hud_labels_btn.toggled.connect(self.set_labels_visible)
+
+        self._hud_guides_btn = _hud_btn(
+            "参考线", "grid", "显示 / 隐藏画布中心参考线", checkable=True
+        )
+        self._hud_guides_btn.setChecked(True)
+        self._hud_guides_btn.toggled.connect(self._on_hud_guides_toggled)
+
+        sep = QFrame(hud)
+        sep.setFrameShape(QFrame.Shape.VLine)
+        sep.setStyleSheet(f"color: {theme.BORDER};")
+        sep.setFixedWidth(1)
+
+        zoom_out_btn = _hud_btn("", "zoom_out", "缩小 (Ctrl+-)")
+        zoom_out_btn.clicked.connect(self.zoom_out)
+
+        self._hud_zoom_btn = QToolButton(hud)
+        self._hud_zoom_btn.setText("100%")
+        self._hud_zoom_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._hud_zoom_btn.setToolTip("重置为 1:1 原始像素比例")
+        self._hud_zoom_btn.clicked.connect(self.zoom_100)
+
+        zoom_in_btn = _hud_btn("", "zoom_in", "放大 (Ctrl+=)")
+        zoom_in_btn.clicked.connect(self.zoom_in)
+
+        fit_btn = _hud_btn("适应", "fit", "适应窗口 (Ctrl+0)")
+        fit_btn.clicked.connect(self.fit_view)
+
+        for widget in (
+            self._hud_labels_btn,
+            self._hud_guides_btn,
+            sep,
+            zoom_out_btn,
+            self._hud_zoom_btn,
+            zoom_in_btn,
+            fit_btn,
+        ):
+            layout.addWidget(widget)
+
+        hud.hide()
+        self._hud = hud
+
+    def _on_hud_guides_toggled(self, checked: bool) -> None:
+        if bool(checked) == self._guides_on:
+            return
+        self.set_guides_visible(checked)
+        self.guidesToggled.emit(bool(checked))
+
+    def _sync_hud(self) -> None:
+        if not hasattr(self, "_hud"):
+            return
+        has_img = self._image_ref is not None
+        self._hud.setVisible(has_img)
+        if not has_img:
+            return
+        self._hud_labels_btn.blockSignals(True)
+        self._hud_labels_btn.setChecked(self._labels_user_visible)
+        self._hud_labels_btn.setIcon(
+            icons.icon("eye" if self._labels_user_visible else "eye_off", theme.TEXT_DIM, 14)
+        )
+        self._hud_labels_btn.blockSignals(False)
+        self._hud_guides_btn.blockSignals(True)
+        self._hud_guides_btn.setChecked(self._guides_on)
+        self._hud_guides_btn.blockSignals(False)
+        self._hud_zoom_btn.setText(f"{self.current_scale() * 100:.0f}%")
+        self._hud.adjustSize()
+        self._position_hud()
+
+    def _position_hud(self) -> None:
+        if not hasattr(self, "_hud") or not self._hud.isVisible():
+            return
+        vp = self.viewport().rect()
+        self._hud.adjustSize()
+        x = max(8, vp.width() - self._hud.width() - 12)
+        y = max(8, vp.height() - self._hud.height() - 12)
+        self._hud.move(x, y)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._position_hud()
 
     # ------------------------------------------------------------------ 工具
 
@@ -1095,60 +1230,101 @@ class BlotCanvas(QGraphicsView):
             return
         self._relayout_band_labels()
 
-    def _label_baselines(self, indices) -> dict[int, float]:
+    def _label_baselines(self, indices, *, bottom: bool = False) -> dict[int, float]:
         """每个条带的标签挂在哪条基准线上（图像 y 坐标）。
 
-        同一排条带共用一条基准线，标签才能排成整齐的一两行——各挂各的框顶时，
-        高低差不到一个标签高度的两个框会互相卡住，错行反而处处相交。纵向差得
-        远（超过一个条带高度）的条带自成一排，标签不会被拽到很远的地方。
+        同一排条带共用一条基准线，标签才能排成整齐的一两行。``bottom=True``
+        按条带下边对齐（用于双条带中的下排条带，防止下排标签压住上排条带）。
         """
-        order = sorted(indices, key=lambda i: self._band_items[i].rect().top())
+        key_fn = (
+            (lambda i: self._band_items[i].rect().bottom())
+            if bottom
+            else (lambda i: self._band_items[i].rect().top())
+        )
+        order = sorted(indices, key=key_fn)
         if not order:
             return {}
         heights = [self._band_items[i].rect().height() for i in order]
         tolerance = max(1.0, float(np.median(heights)))
         baselines: dict[int, float] = {}
-        anchor = self._band_items[order[0]].rect().top()
+        anchor = key_fn(order[0])
         for i in order:
-            top = self._band_items[i].rect().top()
-            if top - anchor > tolerance:
-                anchor = top
+            edge = key_fn(i)
+            if edge - anchor > tolerance:
+                anchor = edge
             baselines[i] = anchor
         return baselines
 
-    def _label_obstacles(self) -> list[QRectF]:
-        """标签**尽量**绕开的东西：ROI 的 8 个缩放手柄。
+    def _band_sides(self, indices) -> dict[int, bool]:
+        """判断每条带优先放在框上方（False）还是框下方（True）。
 
-        手柄画在标签之上（它们要用鼠标去抓，不能被底板压住），标签压在下面就会
-        被啃掉半个字（"L5-B1" 显示成 "L▉B1"）。这是软约束：绕不开时宁可让它压在
-        手柄下面，也不能因为一个手柄把整批标签都判成"摆不开"。
+        同一泳道仅 1 条带或最上面那条放在上方；同一泳道纵向有 ≥ 2 条带时，
+        最下面那条放到下方，彻底避免 B2 标签压住 B1 条带本体。
         """
-        if self._roi is None or not self._roi_item.isVisible():
-            return []
+        by_lane: dict[int, list[int]] = {}
+        for i in indices:
+            by_lane.setdefault(self._band_items[i].lane, []).append(i)
+        prefer_below: dict[int, bool] = {}
+        for group in by_lane.values():
+            group.sort(key=lambda idx: self._band_items[idx].rect().top())
+            for rank, idx in enumerate(group):
+                prefer_below[idx] = len(group) >= 2 and rank == len(group) - 1
+        return prefer_below
+
+    def _label_obstacles(self) -> list[QRectF]:
+        """标签在第一轮排布时尽量绕开的图元：ROI 手柄、条带框、警示角标。"""
         scale = self.current_scale()
-        half = HANDLE_PX / 2.0 + 2.0
-        return [
-            QRectF(
-                _handle_anchor(self._roi, handle_id).x() * scale - half,
-                _handle_anchor(self._roi, handle_id).y() * scale - half,
-                half * 2.0,
-                half * 2.0,
+        obstacles: list[QRectF] = []
+        if self._roi is not None and self._roi_item.isVisible():
+            half = HANDLE_PX / 2.0 + 2.0
+            for handle_id in _HANDLE_IDS:
+                anchor = _handle_anchor(self._roi, handle_id)
+                obstacles.append(
+                    QRectF(
+                        anchor.x() * scale - half,
+                        anchor.y() * scale - half,
+                        half * 2.0,
+                        half * 2.0,
+                    )
+                )
+        for box in self._band_items:
+            r = box.rect()
+            obstacles.append(
+                QRectF(
+                    r.left() * scale,
+                    r.top() * scale,
+                    r.width() * scale,
+                    r.height() * scale,
+                )
             )
-            for handle_id in _HANDLE_IDS
-        ]
+            if box.flag is not None:
+                fsize = box.flag._size() + 2.0
+                obstacles.append(
+                    QRectF(
+                        r.right() * scale - fsize,
+                        r.top() * scale - fsize,
+                        fsize + 2.0,
+                        fsize + 2.0,
+                    )
+                )
+        return obstacles
 
     def _pack_labels(self, indices) -> tuple[dict[int, tuple[float, float]], bool, set]:
-        """给这批标签在条带框上方找互不相交的位置（相对框左上角的设备像素偏移）。
-
-        最多错 ``MAX_LABEL_ROWS`` 行；判定用的是完整矩形（含底板与左右间隙）。
-        返回 (偏移表, 是否全放下, 躲不开手柄的那些序号)——放不下的那个也会拿到一个
-        贴着框顶的兜底位置，只是不会被显示。
-        """
+        """给这批标签找互不相交、且尽量不遮挡条带与 ROI 边框的放置位置。"""
         indices = list(indices)
         scale = self.current_scale()
         image_right = float(self._image_w) * scale
-        baselines = self._label_baselines(indices)
-        # 从左到右放，同一列（纵向叠放的条带）按从上到下
+        image_bottom = float(self._image_h) * scale
+        prefer_below = self._band_sides(indices)
+        top_indices = [i for i in indices if not prefer_below[i]]
+        bot_indices = [i for i in indices if prefer_below[i]]
+        top_baselines = self._label_baselines(top_indices, bottom=False)
+        bot_baselines = self._label_baselines(bot_indices, bottom=True)
+
+        roi_visible = self._roi is not None and self._roi_item.isVisible()
+        roi_top_px = self._roi.top() * scale if roi_visible else None
+        roi_bot_px = self._roi.bottom() * scale if roi_visible else None
+
         order = sorted(
             indices,
             key=lambda i: (
@@ -1168,19 +1344,53 @@ class BlotCanvas(QGraphicsView):
             box_top = box_rect.top() * scale
             box_w = box_rect.width() * scale
             box_h = box_rect.height() * scale
-            base_top = baselines[i] * scale
-            # 水平居中对齐条带框，但不许探出图像左右边界
+            below = prefer_below[i]
+
             left = box_left + (box_w - plate.width()) / 2.0
             left = min(max(left, 0.0), max(0.0, image_right - plate.width()))
-            spot: tuple[float, float] | None = None
-            # 行距必须大于标签自身高度，否则错开的那一行反而压住下一行
             row_step = plate.height() + LABEL_ROW_GAP
-            # 第一轮连手柄一起躲，躲不掉再退一步只保证标签之间不重叠
-            for dodge_handles in (True, False):
+
+            if not below:
+                anchor_y = top_baselines[i] * scale
+                # 上排条带紧贴 ROI 上边或留白带时，把整排标签齐齐抬到 ROI 上边框外，
+                # 避免压住留白斜纹、手柄和右上角警示三角
+                if (
+                    roi_top_px is not None
+                    and -4.0 <= anchor_y - roi_top_px <= 38.0
+                ):
+                    lift = roi_top_px - HANDLE_PX / 2.0 - LABEL_MARGIN - plate.height()
+                    if lift >= 2.0:
+                        anchor_y = lift + LABEL_MARGIN + plate.height()
+            else:
+                anchor_y = bot_baselines[i] * scale
+                # 下排条带紧贴 ROI 下边时，把整排标签齐齐放到 ROI 下边框外
+                if (
+                    roi_bot_px is not None
+                    and -4.0 <= roi_bot_px - anchor_y <= 38.0
+                ):
+                    push = roi_bot_px + HANDLE_PX / 2.0 + LABEL_MARGIN
+                    if image_bottom <= 0.0 or push + plate.height() <= image_bottom - 2.0:
+                        anchor_y = push - LABEL_MARGIN
+
+            def _candidate_tops(prefer_bot: bool) -> list[float]:
+                cands: list[float] = []
                 for row in range(MAX_LABEL_ROWS):
-                    top = base_top - LABEL_MARGIN - plate.height() - row * row_step
-                    if top < 0.0:  # 顶到图外就翻到框下方
-                        top = box_top + box_h + LABEL_MARGIN + row * row_step
+                    if not prefer_bot:
+                        t = anchor_y - LABEL_MARGIN - plate.height() - row * row_step
+                        if t < 0.0:
+                            t = box_top + box_h + LABEL_MARGIN + row * row_step
+                    else:
+                        t = anchor_y + LABEL_MARGIN + row * row_step
+                        if image_bottom > 0.0 and t + plate.height() > image_bottom:
+                            alt = box_top - LABEL_MARGIN - plate.height() - row * row_step
+                            if alt >= 0.0:
+                                t = alt
+                    cands.append(t)
+                return cands
+
+            spot: tuple[float, float] | None = None
+            for dodge_obstacles in (True, False):
+                for top in _candidate_tops(below):
                     probe = QRectF(
                         left - LABEL_GAP,
                         top,
@@ -1189,18 +1399,23 @@ class BlotCanvas(QGraphicsView):
                     )
                     if any(probe.intersects(r) for r in placed):
                         continue
-                    if dodge_handles and any(probe.intersects(r) for r in obstacles):
+                    if dodge_obstacles and any(probe.intersects(r) for r in obstacles):
                         continue
                     placed.append(probe)
                     spot = (left, top)
-                    if not dodge_handles:
+                    if not dodge_obstacles:
                         over_handles.add(i)
                     break
                 if spot is not None:
                     break
             if spot is None:
                 ok = False
-                spot = (left, base_top - LABEL_MARGIN - plate.height())
+                fallback = (
+                    (anchor_y + LABEL_MARGIN)
+                    if below
+                    else max(0.0, anchor_y - LABEL_MARGIN - plate.height())
+                )
+                spot = (left, fallback)
             offsets[i] = (spot[0] - box_left, spot[1] - box_top)
         return offsets, ok, over_handles
 
@@ -1209,31 +1424,21 @@ class BlotCanvas(QGraphicsView):
             label.set_compact(compact)
 
     def _relayout_band_labels(self) -> None:
-        """按当前缩放重排条带标签：逐级降级，绝不允许"糊成一团"的中间态。
-
-        标签的屏幕尺寸恒定，条带间距却随缩放线性变化——51% 时条带只剩 20 设备
-        像素宽，"L1-B1" 却要 38 像素，相邻标签必然叠在一起。降级顺序：
-
-        1. 完整文案 ``L2-B1``，最多错 ``MAX_LABEL_ROWS`` 行；
-        2. 放不下就退化成只写泳道号 ``L2``，同样允许错行；
-        3. 还放不下就整批隐藏，只留用户自己选中 / 悬停的那几个（完整文案）；
-        4. 选中的也摆不开时，只留鼠标正指着的那一个。
-
-        只显示"能摆开的一部分"是不做的：用户没法预期哪几个会留下。
-        """
+        """按当前缩放重排条带标签：逐级降级，绝不允许"糊成一团"的中间态。"""
         if not self._band_labels:
             self._labels_packed = True
             self._labels_compact = False
             return
         every = list(range(len(self._band_labels)))
-        for compact in (False, True):
-            self._set_label_texts(compact)
-            offsets, ok, over = self._pack_labels(every)
-            if ok:
-                self._apply_label_layout(offsets, set(every), over)
-                self._labels_packed = True
-                self._labels_compact = compact
-                return
+        if self._labels_user_visible:
+            for compact in (False, True):
+                self._set_label_texts(compact)
+                offsets, ok, over = self._pack_labels(every)
+                if ok:
+                    self._apply_label_layout(offsets, set(every), over)
+                    self._labels_packed = True
+                    self._labels_compact = compact
+                    return
         self._set_label_texts(False)
         offsets, _, over = self._pack_labels(every)
         visible: set[int] = set()
@@ -2018,33 +2223,77 @@ class BlotCanvas(QGraphicsView):
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         if self._image_ref is None:
+            vp = self.viewport().rect()
             painter = QPainter(self.viewport())
-            painter.setPen(EMPTY_HINT_COLOR)
-            font = QFont(self.font().family())
-            font.setPointSizeF(12.5)
-            painter.setFont(font)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            cw = min(400, max(220, vp.width() - 48))
+            ch = min(176, max(120, vp.height() - 40))
+            card = QRectF(
+                (vp.width() - cw) / 2.0,
+                (vp.height() - ch) / 2.0,
+                cw,
+                ch,
+            )
+            painter.setPen(QPen(QColor(theme.BORDER_LIGHT), 1.4, Qt.PenStyle.DashLine))
+            painter.setBrush(QBrush(QColor(theme.BG_CARD)))
+            painter.drawRoundedRect(card, 12.0, 12.0)
+
+            pm = icons.badge_pixmap("drop_image", theme.ACCENT, 40)
+            painter.drawPixmap(int(card.center().x() - 20), int(card.top() + 26), pm)
+
+            title_font = QFont(self.font())
+            title_font.setPointSizeF(11.5)
+            title_font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(title_font)
+            painter.setPen(QColor(theme.TEXT))
             painter.drawText(
-                self.viewport().rect(), Qt.AlignmentFlag.AlignCenter, EMPTY_HINT
+                QRectF(card.left() + 16, card.top() + 78, cw - 32, 30),
+                Qt.AlignmentFlag.AlignCenter,
+                EMPTY_HINT,
+            )
+
+            sub_font = QFont(self.font())
+            sub_font.setPointSizeF(9.0)
+            painter.setFont(sub_font)
+            painter.setPen(QColor(theme.TEXT_DIM))
+            painter.drawText(
+                QRectF(card.left() + 16, card.top() + 112, cw - 32, 28),
+                Qt.AlignmentFlag.AlignCenter,
+                "支持 16 位 / 8 位 TIF · PNG · JPG · BMP    快捷键 Ctrl+O",
             )
             painter.end()
             return
         if not self._band_items:
             return
-        # 标签被隐藏 / 简化时要说一声，否则用户以为标注丢了或者编号变了
-        if not self._labels_packed:
+        if not self._labels_user_visible:
+            hint = LABELS_USER_HIDDEN_HINT
+        elif not self._labels_packed:
             hint = LABELS_HIDDEN_HINT
         elif self._labels_compact:
             hint = LABELS_COMPACT_HINT
         else:
             return
         painter = QPainter(self.viewport())
-        painter.setPen(EMPTY_HINT_COLOR)
-        font = QFont(self.font().family())
-        font.setPointSizeF(9.0)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        font = QFont(self.font())
+        font.setPointSizeF(8.5)
         painter.setFont(font)
+        metrics = painter.fontMetrics()
+        tw = metrics.horizontalAdvance(hint)
+        th = metrics.height()
+        pill = QRectF(
+            12.0,
+            self.viewport().height() - th - 20.0,
+            min(tw + 16.0, max(60.0, self.viewport().width() - 280.0)),
+            th + 8.0,
+        )
+        painter.setPen(QPen(QColor(theme.BORDER), 1.0))
+        painter.setBrush(QBrush(QColor(15, 18, 23, 215)))
+        painter.drawRoundedRect(pill, 5.0, 5.0)
+        painter.setPen(QColor(theme.TEXT_DIM))
         painter.drawText(
-            self.viewport().rect().adjusted(8, 0, -8, -6),
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom,
-            hint,
+            pill.adjusted(8, 0, -8, 0),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            metrics.elidedText(hint, Qt.TextElideMode.ElideRight, int(pill.width() - 16)),
         )
         painter.end()

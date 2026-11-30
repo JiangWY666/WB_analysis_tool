@@ -77,9 +77,12 @@ class DataExportDialog(QDialog):
         base = options or DataExportOptions()
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
 
         box = QGroupBox("本次导出")
         box_layout = QVBoxLayout(box)
+        box_layout.setSpacing(8)
 
         self.raw_check = QCheckBox("原始灰度统计（每次测量一行，不归一化、不合并）")
         self.raw_check.setChecked(base.raw_stats and self._can_raw)
@@ -145,6 +148,7 @@ class DataExportDialog(QDialog):
         )
         self.ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self.ok_button.setText("选择目录…")
+        self.ok_button.setObjectName("primaryButton")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)

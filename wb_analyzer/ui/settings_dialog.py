@@ -117,6 +117,7 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.close)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
         layout.addWidget(font_box)
         layout.addWidget(line_box)

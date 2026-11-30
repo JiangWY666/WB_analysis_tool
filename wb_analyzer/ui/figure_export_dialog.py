@@ -115,6 +115,8 @@ class FigureExportDialog(QDialog):
         base = options or FigureExportOptions()
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
 
         version_box = QGroupBox("导出版本")
         version_layout = QVBoxLayout(version_box)
@@ -193,6 +195,7 @@ class FigureExportDialog(QDialog):
         )
         self.ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self.ok_button.setText("选择文件…")
+        self.ok_button.setObjectName("primaryButton")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)

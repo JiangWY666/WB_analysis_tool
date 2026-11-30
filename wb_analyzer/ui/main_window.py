@@ -8,13 +8,23 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QPointF, QSettings, Qt, QThreadPool, QTimer
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QPointF,
+    QSettings,
+    QSize,
+    Qt,
+    QThreadPool,
+    QTimer,
+)
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -45,7 +55,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QSpinBox,
-    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -107,7 +116,7 @@ from ..roi_check import (
     check_roi_quality_from_measurements,
 )
 from ..tilt import estimate_tilt
-from . import errorlog
+from . import errorlog, icons
 from . import prefs as prefs_mod
 from . import theme
 from .canvas import BlotCanvas, Tool
@@ -143,7 +152,7 @@ MAX_UNDO = 50
 # 整份丢弃、退回默认布局，而不是拿一份不认识的数据去摆位置。键名也和 0.4.0
 # 之前那份无版本的 win/state 分开，旧数据不会被误读。
 LAYOUT_STATE_KEY = "win/dock_state"
-LAYOUT_VERSION = 1
+LAYOUT_VERSION = 2
 # 关窗时最多等后台任务这么久，超时就放弃等待（已取消的任务不会再 emit）
 CLOSE_WAIT_MS = 4000
 
@@ -934,18 +943,14 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ 构建界面
 
     def _build_actions(self) -> None:
-        style = self.style()
-
-        self.act_open = QAction(
-            style.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton), "打开", self
-        )
+        self.act_open = QAction(icons.icon("open", theme.TEXT, 16), "打开", self)
         self.act_open.setShortcut(QKeySequence.StandardKey.Open)
-        # 关掉当前图之前只能"换一张"或"退出程序"，中间那一步一直是缺的
         self.act_close = QAction(
-            style.standardIcon(QStyle.StandardPixmap.SP_DialogCloseButton),
+            icons.icon("close", theme.TEXT, 16),
             "关闭当前标签",
             self,
         )
+        self.act_close.setIconText("关闭")
         self.act_close.setShortcut(QKeySequence("Ctrl+W"))
         self.act_close.setToolTip(
             "关闭当前标签（Ctrl+W）。归一化历史会保留，可以接着开下一张膜"
@@ -953,13 +958,17 @@ class MainWindow(QMainWindow):
 
         self._tool_group = QActionGroup(self)
         self._tool_group.setExclusive(True)
-        for tool, label, key in (
-            (Tool.ROI, "框选 ROI", "1"),
-            (Tool.RULER, "标尺对齐", "2"),
-            (Tool.BAND, "补画条带", "3"),
-            (Tool.ADJUST, "调整", "4"),
+        for tool, label, key, icon_name in (
+            (Tool.ROI, "框选 ROI", "1", "roi"),
+            (Tool.RULER, "标尺对齐", "2", "ruler"),
+            (Tool.BAND, "补画条带", "3", "band"),
+            (Tool.ADJUST, "调整", "4", "adjust"),
         ):
-            action = QAction(label, self)
+            action = QAction(
+                icons.icon(icon_name, theme.TEXT, 16, active_color=theme.ACCENT),
+                label,
+                self,
+            )
             action.setCheckable(True)
             action.setData(tool)
             action.setShortcut(key)
@@ -968,12 +977,18 @@ class MainWindow(QMainWindow):
         self._tool_group.actions()[0].setChecked(True)
 
         self.act_auto = QAction(
-            style.standardIcon(QStyle.StandardPixmap.SP_MediaPlay), "自动检测", self
+            icons.icon("auto_detect", theme.TEXT, 16), "自动检测", self
         )
         self.act_auto.setShortcut("Ctrl+D")
         self.act_auto.setToolTip("在整张图上自动寻找条带，按原始位深精确复测（Ctrl+D）")
         self.act_quant = QAction(
-            style.standardIcon(QStyle.StandardPixmap.SP_DialogApplyButton),
+            icons.icon(
+                "quantify",
+                "#071b29",
+                16,
+                active_color="#071b29",
+                disabled_color=theme.TEXT_DISABLED,
+            ),
             "ROI 定量",
             self,
         )
@@ -983,7 +998,7 @@ class MainWindow(QMainWindow):
             "框选或调整 ROI、分隔线后会自动执行，这里可手动重跑"
         )
         self.act_export_data = QAction(
-            style.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton), "导出数据", self
+            icons.icon("export_data", theme.TEXT, 16), "导出数据", self
         )
         self.act_export_data.setShortcut("Ctrl+E")
         self.act_export_data.setToolTip(
@@ -992,12 +1007,14 @@ class MainWindow(QMainWindow):
             "完整统计列、历史长表、归一化与跨膜汇总都是可选项"
         )
         self.act_export_figure = QAction(
-            style.standardIcon(QStyle.StandardPixmap.SP_FileIcon), "导出展示图", self
+            icons.icon("export_figure", theme.TEXT, 16), "导出展示图", self
         )
+        self.act_export_figure.setIconText("导出图")
         self.act_export_figure.setShortcut("Ctrl+Shift+E")
-        self.act_fit = QAction("适应窗口", self)
+        self.act_fit = QAction(icons.icon("fit", theme.TEXT, 16), "适应窗口", self)
+        self.act_fit.setIconText("适应")
         self.act_fit.setShortcut("Ctrl+0")
-        self.act_100 = QAction("1:1", self)
+        self.act_100 = QAction(icons.icon("zoom_100", theme.TEXT, 16), "1:1", self)
         self.act_zoom_in = QAction("放大", self)
         self.act_zoom_in.setShortcuts([QKeySequence("Ctrl+="), QKeySequence("Ctrl++")])
         self.act_zoom_out = QAction("缩小", self)
@@ -1024,6 +1041,12 @@ class MainWindow(QMainWindow):
         self.act_guides = QAction("显示参考线", self)
         self.act_guides.setCheckable(True)
         self.act_guides.setChecked(True)
+        self.act_roi_check = QAction("显示定量自检提示", self)
+        self.act_roi_check.setCheckable(True)
+        self.act_roi_check.setChecked(False)
+        self.act_roi_check.setToolTip(
+            "开启后在画布上方显示 ROI 留白与分隔线自检提示，并在画布上标出相关条带与留白带（默认关闭以保持画布清爽）"
+        )
         self.act_reset_layout = QAction("重置布局", self)
         self.act_reset_layout.setToolTip(
             "把控制面板与强度剖面拉回出厂位置（右侧 / 底部）并全部显示出来，"
@@ -1058,10 +1081,6 @@ class MainWindow(QMainWindow):
 
     def _build_adjust_tab(self) -> None:
         rotate_box = QGroupBox("旋转与对齐")
-        # 滑杆按 0.1° 一格（手拖的粗调），微调框保留 2 位小数（0.01°）：自动测角
-        # 与标尺量出来的都是 0.02° 量级的值，1 位小数会把 -0.28° 量化成 -0.30°，
-        # 白丢一位有效数字。两者不同步精度是有意的——滑杆改成 9000 格只会难拖，
-        # 而拖滑杆本来就没人指望 0.01° 的落点。
         self.rotation_slider = QSlider(Qt.Orientation.Horizontal)
         self.rotation_slider.setRange(
             -int(MAX_STRAIGHTEN_ANGLE * 10), int(MAX_STRAIGHTEN_ANGLE * 10)
@@ -1070,24 +1089,31 @@ class MainWindow(QMainWindow):
         self.rotation_spin = QDoubleSpinBox()
         self.rotation_spin.setRange(-MAX_STRAIGHTEN_ANGLE, MAX_STRAIGHTEN_ANGLE)
         self.rotation_spin.setDecimals(2)
-        self.rotation_spin.setSingleStep(0.1)  # 键盘 / 按钮步进仍是 0.1°，手点 0.01 太慢
-        self.rotation_spin.setSuffix("°")  # sizeHint 会跟着 "-45.00°" 自己变宽
+        self.rotation_spin.setSingleStep(0.1)
+        self.rotation_spin.setSuffix("°")
         self.rotation_spin.setToolTip(ROTATION_TIP)
         self.rotation_slider.setToolTip(ROTATION_TIP)
         zero_button = QPushButton("归零")
+        zero_button.setObjectName("compactButton")
         zero_button.setToolTip("把微调角度设回 0°（不影响 90° 整转）")
         zero_button.clicked.connect(lambda: self.rotation_spin.setValue(0.0))
         rotate_row = QHBoxLayout()
+        rotate_row.setSpacing(6)
         rotate_row.addWidget(self.rotation_slider, 1)
         rotate_row.addWidget(self.rotation_spin)
         rotate_row.addWidget(zero_button)
         self.ruler_label = ElidedLabel("标尺：未测量")
+        self.ruler_label.setObjectName("dimHint")
         self.tilt_button = QPushButton("自动测倾角")
+        self.tilt_button.setObjectName("compactButton")
         self.tilt_button.setToolTip(TILT_BUTTON_TIP)
         self.tilt_button.clicked.connect(self._measure_tilt)
         ruler_row = QHBoxLayout()
+        ruler_row.setSpacing(5)
         horizontal_button = QPushButton("旋正为水平")
+        horizontal_button.setObjectName("compactButton")
         vertical_button = QPushButton("旋正为垂直")
+        vertical_button.setObjectName("compactButton")
         for button in (horizontal_button, vertical_button):
             button.setToolTip(
                 "把标尺量到（或自动测到）的那条线转成水平 / 垂直。"
@@ -1095,22 +1121,22 @@ class MainWindow(QMainWindow):
             )
         horizontal_button.clicked.connect(partial(self._apply_ruler, "horizontal"))
         vertical_button.clicked.connect(partial(self._apply_ruler, "vertical"))
+        ruler_row.addWidget(self.tilt_button)
         ruler_row.addWidget(horizontal_button)
         ruler_row.addWidget(vertical_button)
         ruler_row.addStretch(1)
-        tilt_row = QHBoxLayout()
-        tilt_row.addWidget(self.tilt_button)
-        tilt_row.addWidget(self.ruler_label, 1)
         rotate_layout = QVBoxLayout(rotate_box)
+        rotate_layout.setSpacing(5)
         rotate_layout.addLayout(rotate_row)
-        rotate_layout.addLayout(tilt_row)
         rotate_layout.addLayout(ruler_row)
+        rotate_layout.addWidget(self.ruler_label)
 
-        detect_box = QGroupBox("检测参数")
+        detect_box = QGroupBox("极性与自动检测")
         self.weak_slider = QSlider(Qt.Orientation.Horizontal)
         self.weak_slider.setRange(0, 100)
         self.weak_slider.setValue(55)
         weak_row = QHBoxLayout()
+        weak_row.setSpacing(6)
         conservative = QLabel("保守")
         sensitive = QLabel("灵敏")
         for label in (conservative, sensitive):
@@ -1133,50 +1159,40 @@ class MainWindow(QMainWindow):
         )
         detect_form = QFormLayout()
         detect_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        detect_form.setVerticalSpacing(5)
+        detect_form.addRow("条带颜色", self.bg_combo)
         detect_form.addRow("弱条带检出", weak_row)
         detect_form.addRow("", self.weak_hint)
-        detect_form.addRow("条带颜色", self.bg_combo)
         detect_layout = QVBoxLayout(detect_box)
+        detect_layout.setSpacing(5)
         detect_layout.addLayout(detect_form)
 
-        roi_box = QGroupBox("ROI 与泳道")
+        roi_box = QGroupBox("ROI 与泳道定量")
         self.lane_spin = QSpinBox()
         self.lane_spin.setRange(0, 24)
         self.lane_spin.setValue(0)
         self.lane_spin.setSpecialValueText("自动")
         self.lane_spin.setToolTip("0 = 按剖面峰自动判断泳道数")
-        # 与「期望泳道数」严格对称：一个管横向切几条泳道，一个管纵向切几条带，
-        # 所以用同一套写法（0 = 自动，走 setSpecialValueText，不另加复选框）
         self.band_spin = QSpinBox()
         self.band_spin.setRange(0, 10)
         self.band_spin.setValue(0)
         self.band_spin.setSpecialValueText("自动")
         self.band_spin.setToolTip(BAND_COUNT_TIP)
-        # ROI 数值框：鼠标拖动受缩放精度限制（20% 缩放时误差 ±2.5 图像像素），
-        # 而 ROI 边界直接决定积分区间，需要能精确输入。
-        #
-        # 排成 2×2 而不是一行四个：一行四个（4 个 74 px 的框 + 4 个标签）最小要
-        # 488 px，而右侧停靠区视口只有 400 出头——整个「调整」页因此永远挂着一
-        # 条横向滚动条，把「归零」按钮和这几个框的右半截推到视口外。宽度也不再
-        # 写死，改成随字号伸缩，字体调大时不会把数字挤掉。
         self.roi_spins: dict[str, QSpinBox] = {}
         roi_grid = QGridLayout()
         roi_grid.setContentsMargins(0, 0, 0, 0)
         roi_grid.setHorizontalSpacing(6)
-        roi_grid.setVerticalSpacing(4)
+        roi_grid.setVerticalSpacing(5)
         for position, (key, label) in enumerate(
             (("x", "X"), ("w", "宽"), ("y", "Y"), ("h", "高"))
         ):
             spin = QSpinBox()
             spin.setRange(0 if key in ("x", "y") else 1, 999999)
-            spin.setKeyboardTracking(False)  # 打字中途不要每敲一位就重算
+            spin.setKeyboardTracking(False)
             spin.setEnabled(False)
             spin.setSizePolicy(
                 QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
             )
-            # QSpinBox 的 minimumSizeHint 按上限的位数算：0..999999 要 145 px，
-            # 四个就再也塞不进停靠区。显式给一个下限压过它——真实取值是三四位
-            # 数，而且这几个框是 Expanding 的，宽度够时照样铺满。
             spin.setMinimumWidth(ROI_FIELD_MIN_PX)
             spin.setToolTip(ROI_FIELD_TIP)
             spin.valueChanged.connect(self._on_roi_field_changed)
@@ -1184,7 +1200,9 @@ class MainWindow(QMainWindow):
             spin.installEventFilter(self._wheel_guard)
             self.roi_spins[key] = spin
             row, column = divmod(position, 2)
-            roi_grid.addWidget(QLabel(label), row, column * 2)
+            lbl = QLabel(label)
+            lbl.setObjectName("dimHint")
+            roi_grid.addWidget(lbl, row, column * 2)
             roi_grid.addWidget(spin, row, column * 2 + 1)
         roi_grid.setColumnStretch(1, 1)
         roi_grid.setColumnStretch(3, 1)
@@ -1196,27 +1214,30 @@ class MainWindow(QMainWindow):
         )
         self.snap_check.toggled.connect(self._on_snap_toggled)
         peaks_button = QPushButton("按剖面峰谷划分")
+        peaks_button.setObjectName("compactButton")
         peaks_button.setToolTip("丢掉手动挪过的分隔线，按当前剖面的峰谷重新划分泳道")
         peaks_button.clicked.connect(self._reset_separators)
         clear_roi_button = QPushButton("清除 ROI")
+        clear_roi_button.setObjectName("compactButton")
         clear_roi_button.clicked.connect(self.act_clear_roi.trigger)
         clear_roi_button.setToolTip(self.act_clear_roi.toolTip())
         roi_form = QFormLayout()
         roi_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        roi_form.setVerticalSpacing(5)
         roi_form.addRow("期望泳道数", self.lane_spin)
         roi_form.addRow("每道条带数", self.band_spin)
-        # 整行跨两列：留一个「ROI 位置尺寸」的表单标签要吃掉 150 px（大字号下更
-        # 多），而 X / Y / 宽 / 高 四个小标签已经说清楚了这是什么
         roi_form.addRow(roi_grid)
         roi_buttons = QHBoxLayout()
-        roi_buttons.addWidget(peaks_button)
+        roi_buttons.setSpacing(6)
+        roi_buttons.addWidget(peaks_button, 1)
         roi_buttons.addWidget(clear_roi_button)
         roi_layout = QVBoxLayout(roi_box)
+        roi_layout.setSpacing(5)
         roi_layout.addLayout(roi_form)
         roi_layout.addWidget(self.snap_check)
         roi_layout.addLayout(roi_buttons)
 
-        display_box = QGroupBox("显示")
+        display_box = QGroupBox("画布与显示")
         display_box.setToolTip(
             "展示图的位深、灰度映射与标注图层在“导出展示图”（Ctrl+Shift+E）里选；"
             "界面字体与画布线宽在“视图 → 界面设置”里调。"
@@ -1225,19 +1246,23 @@ class MainWindow(QMainWindow):
         self.guides_check.setChecked(True)
         self.guides_check.setToolTip("画布中心的十字虚线，用来目测图有没有摆正")
         settings_button = QPushButton("界面设置…")
+        settings_button.setObjectName("compactButton")
+        settings_button.setIcon(icons.icon("settings", theme.TEXT_DIM, 13))
         settings_button.setToolTip("字体大小、画布标注线宽、结果表显示哪几列")
         settings_button.clicked.connect(self._show_settings)
-        display_layout = QVBoxLayout(display_box)
+        display_layout = QHBoxLayout(display_box)
+        display_layout.setSpacing(8)
         display_layout.addWidget(self.guides_check)
+        display_layout.addStretch(1)
         display_layout.addWidget(settings_button)
 
         content = QWidget()
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(10)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setSpacing(6)
+        layout.addWidget(roi_box)
         layout.addWidget(rotate_box)
         layout.addWidget(detect_box)
-        layout.addWidget(roi_box)
         layout.addWidget(display_box)
         layout.addStretch(1)
 
@@ -1281,6 +1306,8 @@ class MainWindow(QMainWindow):
         # 不回去"通常正是被某个 setAllowedAreas / setFeatures 收紧害的，写在这
         # 里才有一个地方可以断言。四面都允许 + Movable|Floatable|Closable =
         # 双击标题栏能回到停靠位、拖到边缘会吸附。
+        self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.setCorner(Qt.Corner.TopRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
         for dock, area in self._dock_defaults():
             dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
             dock.setFeatures(
@@ -1304,15 +1331,17 @@ class MainWindow(QMainWindow):
         连**持久化的那份**一起清掉。否则用户存了一个坏布局，下次启动 restoreState
         又把它读回来，重置就成了只管一次的安慰剂。
         """
+        self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.setCorner(Qt.Corner.TopRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
         for dock, area in self._dock_defaults():
             dock.setFloating(False)
             self.removeDockWidget(dock)
             self.addDockWidget(area, dock)
             dock.show()
         self.resizeDocks(
-            [self._control_dock], [420], Qt.Orientation.Horizontal
+            [self._control_dock], [430], Qt.Orientation.Horizontal
         )
-        self.resizeDocks([self._profile_dock], [260], Qt.Orientation.Vertical)
+        self.resizeDocks([self._profile_dock], [220], Qt.Orientation.Vertical)
         settings = QSettings("WBAnalyzer", "WBAnalyzer")
         settings.remove(LAYOUT_STATE_KEY)
         self._set_status("已重置布局：控制面板回到右侧、强度剖面回到底部。")
@@ -1321,6 +1350,7 @@ class MainWindow(QMainWindow):
         toolbar = QToolBar("主工具栏", self)
         toolbar.setObjectName("mainToolbar")
         toolbar.setMovable(False)
+        toolbar.setIconSize(QSize(16, 16))
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.addToolBar(toolbar)
 
@@ -1379,6 +1409,7 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.act_zoom_roi)
         view_menu.addSeparator()
         view_menu.addAction(self.act_guides)
+        view_menu.addAction(self.act_roi_check)
         view_menu.addSeparator()
         # 面板开关单独收进一个子菜单：以前它们混在一串缩放动作后面，关掉面板的
         # 用户在这一长条里认不出哪一项是"把它加回来"。
@@ -1458,6 +1489,7 @@ class MainWindow(QMainWindow):
         self.canvas.bandsDeleteRequested.connect(self._on_delete_rows)
         self.canvas.roiClearRequested.connect(self._clear_roi)
         self.canvas.resegmentRequested.connect(self._reset_separators)
+        self.canvas.guidesToggled.connect(self.act_guides.setChecked)
 
         self.profile_panel.separatorsChanged.connect(self._on_profile_separators_changed)
         self.profile_panel.editCommitted.connect(self._on_separators_committed)
@@ -1467,6 +1499,9 @@ class MainWindow(QMainWindow):
         self.results_panel.deleteRequested.connect(self._on_delete_rows)
         self.results_panel.laneSelected.connect(self._on_lane_selected)
         self.results_panel.selectionChanged.connect(self._on_table_selection)
+        self.results_panel.sendToNormalizeRequested.connect(
+            self._send_current_to_normalize
+        )
 
         self.normalize_panel.addRequested.connect(self._on_add_to_history)
         self.normalize_panel.deleteHistoryRequested.connect(self._on_delete_history)
@@ -1508,6 +1543,7 @@ class MainWindow(QMainWindow):
         self.act_rot_left.triggered.connect(partial(self._rotate_90, False))
         self.act_rot_right.triggered.connect(partial(self._rotate_90, True))
         self.act_guides.toggled.connect(self._on_guides_toggled)
+        self.act_roi_check.toggled.connect(self._on_roi_check_toggled)
         self.act_reset_layout.triggered.connect(self._reset_layout)
         self.act_settings.triggered.connect(self._show_settings)
         self.act_exit.triggered.connect(self.close)
@@ -1919,6 +1955,7 @@ class MainWindow(QMainWindow):
         loaded = f"已加载 {name}（{blot.width}×{blot.height}，{blot.bit_depth} 位）。"
         self._select_tool(Tool.ROI)
         self._sync_roi_fields()
+        self._sync_normalize_source_chip()
         self._update_action_states()
         if not shown:
             self._set_status(
@@ -1942,6 +1979,7 @@ class MainWindow(QMainWindow):
             self._harvest_current()
             self._touch_resident(doc.doc_id)
             self._update_window_title()
+            self._sync_normalize_source_chip()
             return
         doc = self._current_doc()
         if doc is None:
@@ -1954,6 +1992,7 @@ class MainWindow(QMainWindow):
                 self._set_tab_label(index, doc)
         self._harvest_current()
         self._update_window_title()
+        self._sync_normalize_source_chip()
 
     # ------------------------------------------------------------------ 多文档标签
 
@@ -2160,6 +2199,7 @@ class MainWindow(QMainWindow):
                 self.canvas.clear_image()
                 self.profile_panel.clear()
                 self.results_panel.set_measurements([])
+                self._sync_normalize_source_chip()
             else:
                 self._paint_live_view(doc)
             self._update_window_title()
@@ -4018,6 +4058,7 @@ class MainWindow(QMainWindow):
         self.profile_panel.set_lane_profiles(self._lanes, list(measurements))
         # 数值的位数变了，结果表要的宽度跟着变（九位数的积分灰度比四位数宽一截）
         self._sync_control_dock_width()
+        self._sync_normalize_source_chip()
         self._update_action_states()
 
     def _clear_result(self) -> None:
@@ -4033,7 +4074,44 @@ class MainWindow(QMainWindow):
         self.canvas.clear_result_boxes()
         self.profile_panel.set_lane_profiles([], [])
         self._refresh_diagnostics()
+        self._sync_normalize_source_chip()
         self._update_action_states()
+
+    def _sync_normalize_source_chip(self) -> None:
+        measurements = self._result.measurements if self._result is not None else []
+        if not measurements:
+            self.normalize_panel.set_current_source_info("", 0, "", False)
+            return
+        doc = self._current_doc()
+        title = doc.display_name() if doc is not None else "当前图像"
+        if title == "未命名" and self._blot is not None and getattr(self._blot, "path", None):
+            title = Path(self._blot.path).name
+        lane_count = self._lane_count(measurements)
+        origin_text = origin_label(self._result_origin) if self._result_origin else ""
+        self.normalize_panel.set_current_source_info(title, lane_count, origin_text, True)
+
+    def _suggested_protein_name(self) -> str:
+        doc = self._current_doc()
+        path = doc.path if doc is not None else getattr(self._blot, "path", None)
+        if not path:
+            return ""
+        stem = Path(path).stem
+        cleaned = re.sub(
+            r"(?:[_\-\s]*(?:signal|blot|gel|wb|\(\d+\)|\d+))+$",
+            "",
+            stem,
+            flags=re.IGNORECASE,
+        ).strip(" _-")
+        return cleaned or stem
+
+    def _send_current_to_normalize(self, kind: str) -> None:
+        self._tabs.setCurrentWidget(self.normalize_panel)
+        self.normalize_panel.set_kind(kind)
+        if kind == "target":
+            suggested = self._suggested_protein_name()
+            if suggested:
+                self.normalize_panel.suggest_protein_name(suggested)
+        self.normalize_panel.focus_protein_input()
 
     # ------------------------------------------------------------------ 条带增删
 
@@ -4565,7 +4643,14 @@ class MainWindow(QMainWindow):
             tuple((e.severity, e.title) for e in entries),
         )
 
+    def _on_roi_check_toggled(self, _checked: bool) -> None:
+        self._refresh_diagnostics()
+
     def _refresh_diagnostics(self) -> None:
+        if not self.act_roi_check.isChecked():
+            self.diagnostics.clear()
+            self._refresh_roi_marks()
+            return
         entries = self._diagnostic_entries()
         report = self._roi_report
         if not entries and report is None:
@@ -4609,7 +4694,12 @@ class MainWindow(QMainWindow):
         top = bottom = 0.0
         # 「我知道了」要把画布上的标注一起收掉：角标和斜纹带是最吵的那部分，
         # 只闭掉文字、留着满屏角标，等于没让用户忽略成
-        if report is not None and measurements and not self.diagnostics.is_dismissed():
+        if (
+            self.act_roi_check.isChecked()
+            and report is not None
+            and measurements
+            and not self.diagnostics.is_dismissed()
+        ):
             index = {
                 (int(m.lane), int(m.band)): i for i, m in enumerate(measurements)
             }

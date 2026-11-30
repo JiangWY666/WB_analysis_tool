@@ -2351,6 +2351,7 @@ def test_csv_imported_entry_refuses_a_band_pick_change(qt_app, monkeypatch, tmp_
 def test_single_band_lane_says_the_strategy_did_not_apply(qt_app):
     """只检出一条带的泳道：必须明说"策略未生效"，这是发现漏检的唯一线索。"""
     window = doublet_window(qt_app)
+    window.act_roi_check.setChecked(True)
     window.resize(1400, 900)
     window.show()
     # 删掉泳道 2 的下面那条 → 泳道 2 只剩一条带，正是用户那张膜的情形
@@ -2683,6 +2684,7 @@ def test_saturated_band_count_is_spelled_out(qt_app):
     这句话"，不关心是谁说的。
     """
     window = doublet_window(qt_app)
+    window.act_roi_check.setChecked(True)
     window.resize(1400, 900)
     window.show()
 
@@ -2714,6 +2716,7 @@ def test_saturated_band_count_is_spelled_out(qt_app):
 def test_single_band_hint_points_at_the_band_count_box(qt_app):
     """提示发现问题之后要给出解决手段——就是这个新控件。"""
     window = tight_doublet_window(qt_app)
+    window.act_roi_check.setChecked(True)
     window.normalize_panel.set_band_pick("top")
     qt_app.processEvents()
 
@@ -2726,6 +2729,7 @@ def test_single_band_hint_points_at_the_band_count_box(qt_app):
 def test_single_band_hint_stops_nagging_once_the_box_is_filled(qt_app):
     """已经填过了还劝人去填就是废话，换成说明那儿根本没有可切的谷。"""
     window = make_window(qt_app)
+    window.act_roi_check.setChecked(True)
     load_array(window, synthetic_raw([20000.0, 16000.0, 12000.0]))  # 每道就一条带
     window.band_spin.setValue(2)
     set_roi_and_quantify(window)
@@ -2773,6 +2777,7 @@ def quantify_box(window: MainWindow, x: int, y: int, w: int, h: int) -> None:
 def clean_roi_window(qt_app) -> MainWindow:
     """条带居中、上下都留着干净背景的 ROI——自检该放行的那种。"""
     window = make_window(qt_app)
+    window.act_roi_check.setChecked(True)
     load_array(window, synthetic_raw([20000.0, 16000.0, 12000.0]))
     set_roi_and_quantify(window)
     assert window.diagnostics.severity() is None, (
@@ -2784,6 +2789,7 @@ def clean_roi_window(qt_app) -> MainWindow:
 def clipped_roi_window(qt_app) -> MainWindow:
     """上边压着条带的 ROI——用户那张膜的习惯画法，自检必须拦下。"""
     window = make_window(qt_app)
+    window.act_roi_check.setChecked(True)
     load_array(window, synthetic_raw([20000.0, 16000.0, 12000.0]))
     # 条带中心在 y=120、半高宽约 19 px：上边切到 108 就贴上去了
     quantify_box(window, 15, 108, window._blot.width - 30, 82)
@@ -2937,6 +2943,7 @@ def test_three_hint_sources_share_one_place_without_repeating(qt_app):
     撤掉——一件事说两遍比说一遍差，哪怕第二遍降成了 info。
     """
     window = make_window(qt_app)
+    window.act_roi_check.setChecked(True)
     window.resize(1400, 900)
     window.show()
     load_array(window, synthetic_raw([20000.0, 16000.0, 12000.0]))  # 每道就一条带
@@ -2959,6 +2966,7 @@ def test_three_hint_sources_share_one_place_without_repeating(qt_app):
 def test_the_shortfall_hint_still_covers_for_a_missing_self_check(qt_app):
     """自检缺席时（它自己抛了异常）界面得兜住，否则这句话没人说了。"""
     window = doublet_window(qt_app)
+    window.act_roi_check.setChecked(True)
     set_band_count(window, 3)
     assert not any("饱和的" in e.title for e in window._diagnostic_entries())
 
@@ -3604,6 +3612,7 @@ def separator_pen(window: MainWindow, index: int):
 def cut_separator_window(qt_app, seps=(70.0, 165.0)) -> MainWindow:
     """把第 1 条分隔线拖进条带里——ISSUE_SEPARATOR_IN_BAND 的触发条件。"""
     window = make_window(qt_app)
+    window.act_roi_check.setChecked(True)
     load_array(window, synthetic_raw([20000.0, 16000.0, 12000.0]))
     set_roi_and_quantify(window)
     window._on_profile_separators_changed(list(seps))
@@ -4175,6 +4184,7 @@ def test_severe_diagnostics_are_never_folded_away(qt_app):
 def test_a_warning_stays_folded(qt_app):
     """只有警告时保持折叠：一行摘要够用了，展开与否交给用户。"""
     window = doublet_window(qt_app)
+    window.act_roi_check.setChecked(True)
     window.resize(1400, 900)
     window.show()
     set_band_count(window, 3)  # 只有两条带，第三刀没谷可切
@@ -4202,6 +4212,7 @@ def test_cross_origin_is_promoted_to_the_diagnostics_bar(qt_app):
     诊断里，而且默认展开。归一化页那行只留一句判词。
     """
     window = make_window(qt_app)
+    window.act_roi_check.setChecked(True)
     window.resize(1400, 900)
     window.show()
     load_array(window, synthetic_raw([20000.0, 15000.0, 10000.0]))
@@ -5290,4 +5301,92 @@ def test_quantify_on_a_lands_after_opening_b_offscreen(qt_app, monkeypatch):
     qt_app.processEvents()
     assert bands(window), "切回 A 时定量结果必须已经落地"
     close(window)
+
+
+def test_docks_never_overlap_at_compact_window_sizes(qt_app):
+    """右侧控制面板与底部剖面面板在常见窗口尺寸下不许互相穿透遮挡。"""
+    window = make_window(qt_app)
+    window.show()
+    load_array(window, synthetic_raw([20000.0, 15000.0, 10000.0]))
+    set_roi_and_quantify(window)
+    add_history(window, "loading_control", "Actin", "G1")
+    add_history(window, "target", "PAD4", "G1")
+
+    for width, height in ((1100, 680), (1200, 720), (1366, 768)):
+        window.resize(width, height)
+        for tab_idx in range(window._tabs.count()):
+            window._tabs.setCurrentIndex(tab_idx)
+            qt_app.processEvents()
+            ctrl_geo = window._control_dock.geometry()
+            prof_geo = window._profile_dock.geometry()
+            assert not ctrl_geo.intersects(prof_geo), (
+                f"{width}x{height} 标签 {tab_idx} 下停靠面板发生碰撞: "
+                f"control={ctrl_geo}, profile={prof_geo}"
+            )
+    close(window)
+
+
+def test_double_band_lower_labels_do_not_cover_upper_bands(qt_app):
+    """双条带泳道下排条带的标签放在框下方，不得压住上排条带本体。"""
+    from PySide6.QtCore import QRectF
+
+    window = doublet_window(qt_app)
+    window.resize(1366, 768)
+    window.show()
+    canvas = window.canvas
+    zoom_to(canvas, 1.0)
+    render(canvas, qt_app)
+
+    assert canvas.labels_packed()
+    assert not label_overlaps(canvas)
+
+    upper_boxes = []
+    lower_labels = []
+    for m, box, label in zip(
+        window._result.measurements, canvas._band_items, canvas._band_labels
+    ):
+        if int(m.band) == 1:
+            tl = canvas.mapFromScene(box.rect().topLeft())
+            br = canvas.mapFromScene(box.rect().bottomRight())
+            upper_boxes.append(QRectF(tl, br).normalized())
+        elif int(m.band) == 2 and label.isVisible():
+            origin = canvas.mapFromScene(label.pos())
+            transform = label.transform()
+            plate = label.plate_rect()
+            lower_labels.append(
+                QRectF(
+                    origin.x() + transform.dx() + plate.left(),
+                    origin.y() + transform.dy() + plate.top(),
+                    plate.width(),
+                    plate.height(),
+                )
+            )
+    assert upper_boxes and lower_labels
+    for lbl in lower_labels:
+        for ubox in upper_boxes:
+            assert not lbl.intersects(ubox), f"下排标签 {lbl} 压住了上排条带 {ubox}"
+    close(window)
+
+
+def test_roi_self_check_banner_and_marks_are_hidden_by_default(qt_app):
+    """默认不弹自检报错条、不挂角标与斜纹留白带，视图菜单可按需开启。"""
+    window = make_window(qt_app)
+    window.resize(1366, 768)
+    window.show()
+    assert not window.act_roi_check.isChecked()
+    load_array(window, synthetic_raw([20000.0, 16000.0, 12000.0]))
+    quantify_box(window, 15, 108, window._blot.width - 30, 82)
+
+    assert not window.diagnostics.isVisibleTo(window)
+    assert window.canvas.flagged_bands() == []
+    assert window.canvas.clearance_strips() == (0.0, 0.0)
+    assert window.canvas.flagged_separators() == []
+
+    window.act_roi_check.setChecked(True)
+    qt_app.processEvents()
+    assert window.diagnostics.isVisibleTo(window)
+    assert window.canvas.flagged_bands()
+    close(window)
+
+
 

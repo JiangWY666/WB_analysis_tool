@@ -48,6 +48,7 @@ a = Analysis(
         "wb_analyzer.ui.document",
         "wb_analyzer.ui.errorlog",
         "wb_analyzer.ui.figure_export_dialog",
+        "wb_analyzer.ui.icons",
         "wb_analyzer.ui.main_window",
         "wb_analyzer.ui.normalize_panel",
         "wb_analyzer.ui.prefs",

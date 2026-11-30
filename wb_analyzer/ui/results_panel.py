@@ -11,8 +11,10 @@ from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -20,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import theme
+from . import icons, theme
 from .tablefmt import NumberDelegate, full_precision
 from .widgets import ElidedLabel
 
@@ -143,6 +145,7 @@ class ResultsPanel(QWidget):
     bandSelected = Signal(int)
     laneSelected = Signal(int)
     selectionChanged = Signal(list)  # 选中行的原始索引集合（用户操作时发出）
+    sendToNormalizeRequested = Signal(str)  # "loading_control" | "target"
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -151,11 +154,19 @@ class ResultsPanel(QWidget):
         self._updating = False
         self._optional: tuple[str, ...] = tuple(DEFAULT_OPTIONAL_COLUMNS)
 
-        toolbar = QHBoxLayout()
+        header_card = QFrame()
+        header_card.setObjectName("kpiStrip")
+        toolbar = QHBoxLayout(header_card)
+        toolbar.setContentsMargins(10, 6, 8, 6)
+        toolbar.setSpacing(6)
         self._count_label = ElidedLabel("暂无结果")
         copy_button = QPushButton("复制选中")
+        copy_button.setObjectName("compactButton")
+        copy_button.setIcon(icons.icon("copy", theme.TEXT_DIM, 13))
         copy_button.setToolTip("复制选中行为 TSV（Ctrl+C）。复制的永远是全部 12 列，与表上显示了几列无关")
         delete_button = QPushButton("删除选中")
+        delete_button.setObjectName("compactButton")
+        delete_button.setIcon(icons.icon("trash", theme.TEXT_DIM, 13))
         toolbar.addWidget(self._count_label, 1)
         toolbar.addWidget(copy_button)
         toolbar.addWidget(delete_button)
@@ -174,11 +185,6 @@ class ResultsPanel(QWidget):
         )
         header = self.table.horizontalHeader()
         header.setDefaultSectionSize(72)
-        # 每列按内容取宽：默认只剩 5～6 列，按内容排完刚好放得下，横向滚动条
-        # 就此消失。固定 72 px 一列时 12 列一定要 860 px，停靠区从来给不起。
-        # 全局模式也设成 ResizeToContents（而不是留着默认的 Interactive）：
-        # _apply_columns 会给最后一列单独换成 Stretch，但 QHeaderView 内部重排
-        # 时用的是全局模式，留 Interactive 会让它保住换字号之前的旧列宽。
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(False)
         self.table.setItemDelegate(NumberDelegate(self.table))
@@ -189,11 +195,40 @@ class ResultsPanel(QWidget):
                 item.setToolTip(tip)
         self._apply_columns()
 
+        bridge_card = QFrame()
+        bridge_card.setObjectName("kpiStrip")
+        bridge = QHBoxLayout(bridge_card)
+        bridge.setContentsMargins(10, 6, 8, 6)
+        bridge.setSpacing(6)
+        bridge_label = QLabel("送入归一化")
+        bridge_label.setObjectName("dimHint")
+        self._send_lc_btn = QPushButton("记为内参")
+        self._send_lc_btn.setObjectName("compactButton")
+        self._send_lc_btn.setIcon(icons.icon("arrow_right", theme.TEXT_DIM, 13))
+        self._send_lc_btn.setToolTip("把当前定量结果带到「归一化」页并设为内参 (Loading Control)")
+        self._send_lc_btn.clicked.connect(
+            lambda: self.sendToNormalizeRequested.emit("loading_control")
+        )
+        self._send_target_btn = QPushButton("记为目标")
+        self._send_target_btn.setObjectName("accentButton")
+        self._send_target_btn.setIcon(icons.icon("arrow_right", theme.ACCENT, 13))
+        self._send_target_btn.setToolTip("把当前定量结果带到「归一化」页并设为目标蛋白")
+        self._send_target_btn.clicked.connect(
+            lambda: self.sendToNormalizeRequested.emit("target")
+        )
+        self._send_lc_btn.setEnabled(False)
+        self._send_target_btn.setEnabled(False)
+        bridge.addWidget(bridge_label)
+        bridge.addStretch(1)
+        bridge.addWidget(self._send_lc_btn)
+        bridge.addWidget(self._send_target_btn)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-        layout.addLayout(toolbar)
-        layout.addWidget(self.table)
+        layout.addWidget(header_card)
+        layout.addWidget(self.table, 1)
+        layout.addWidget(bridge_card)
 
         copy_button.clicked.connect(self.copy_selected)
         delete_button.clicked.connect(self._request_delete)
@@ -230,7 +265,7 @@ class ResultsPanel(QWidget):
             for index in COLUMN_INDEX.values()
             if not self.table.isColumnHidden(index)
         )
-        return int(total + self.table.verticalScrollBar().sizeHint().width() + 8)
+        return int(total + self.table.verticalScrollBar().sizeHint().width() + 24)
 
     def visible_columns(self) -> list[str]:
         """当前真正显示出来的列（含自动列），按表上的顺序。"""
@@ -362,6 +397,9 @@ class ResultsPanel(QWidget):
         if self._measurements and self._unused:
             text += f"，{len(self._unused)} 个未采用（仍显示，不计入合计）"
         self._count_label.setText(text)
+        has_rows = bool(self._measurements)
+        self._send_lc_btn.setEnabled(has_rows)
+        self._send_target_btn.setEnabled(has_rows)
 
     def measurements(self) -> list:
         return list(self._measurements)
