@@ -241,6 +241,30 @@ def _draw_glyph(p: QPainter, name: str, color: QColor) -> None:
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(_pen(color, 1.4, dashed=True))
         p.drawLine(QPointF(5.5, 16.0), QPointF(18.5, 16.0))
+    elif name == "check":
+        p.setPen(_pen(color, 2.1))
+        p.drawLine(QPointF(5.0, 12.5), QPointF(10.0, 17.5))
+        p.drawLine(QPointF(10.0, 17.5), QPointF(19.0, 7.0))
+    elif name == "demo":
+        p.drawRoundedRect(QRectF(3.5, 4.5, 17.0, 15.0), 3.0, 3.0)
+        tri = QPainterPath()
+        tri.moveTo(9.8, 8.2)
+        tri.lineTo(16.2, 12.0)
+        tri.lineTo(9.8, 15.8)
+        tri.closeSubpath()
+        p.setBrush(color)
+        p.setPen(_pen(color, 1.3))
+        p.drawPath(tri)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+    elif name == "compass":
+        p.drawEllipse(QPointF(12.0, 12.0), 8.5, 8.5)
+        needle = QPainterPath()
+        needle.moveTo(15.6, 8.4)
+        needle.lineTo(13.2, 13.2)
+        needle.lineTo(8.4, 15.6)
+        needle.lineTo(10.8, 10.8)
+        needle.closeSubpath()
+        p.drawPath(needle)
 
 
 @lru_cache(maxsize=256)

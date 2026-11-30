@@ -620,6 +620,78 @@ QFrame#canvasHud QToolButton:checked {{
     color: {ACCENT};
     border-color: {ACCENT_DIM};
 }}
+
+QFrame#workflowBar {{
+    background: {BG_PANEL};
+    border: none;
+    border-bottom: 1px solid {BORDER};
+}}
+QPushButton[stepState="current"] {{
+    background: rgba(56, 189, 248, 0.16);
+    color: {ACCENT_HOVER};
+    border: 1px solid {ACCENT_DIM};
+    border-radius: 10px;
+    padding: 2px 9px;
+    font-weight: 600;
+    min-height: 16px;
+}}
+QPushButton[stepState="done"] {{
+    background: rgba(52, 211, 153, 0.12);
+    color: {OK};
+    border: 1px solid #1f6f58;
+    border-radius: 10px;
+    padding: 2px 8px;
+    min-height: 16px;
+}}
+QPushButton[stepState="todo"] {{
+    background: transparent;
+    color: {TEXT_FAINT};
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+    padding: 2px 8px;
+    min-height: 16px;
+}}
+QPushButton[stepState="current"]:hover,
+QPushButton[stepState="done"]:hover,
+QPushButton[stepState="todo"]:hover {{
+    border-color: {ACCENT};
+    color: {TEXT_BRIGHT};
+}}
+QFrame#welcomeCard {{
+    background: {BG_CARD};
+    border: 1px dashed {BORDER_LIGHT};
+    border-radius: 12px;
+}}
+QLabel#welcomeStepPill {{
+    background: {BG_BASE};
+    color: {TEXT_DIM};
+    border: 1px solid {BORDER};
+    border-radius: 9px;
+    padding: 3px 8px;
+}}
+QPushButton#recentChip {{
+    background: {BG_BASE};
+    color: {TEXT_DIM};
+    border: 1px solid {BORDER};
+    border-radius: 5px;
+    padding: 3px 8px;
+    min-height: 16px;
+}}
+QPushButton#recentChip:hover {{
+    border-color: {ACCENT_DIM};
+    color: {TEXT};
+    background: {BG_RAISED};
+}}
+QFrame#emptyStateCard {{
+    background: {BG_CARD};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+}}
+QFrame#guideStrip {{
+    background: rgba(56, 189, 248, 0.08);
+    border: 1px solid {ACCENT_DIM};
+    border-radius: 6px;
+}}
 """
 
 
@@ -634,6 +706,20 @@ def app_font(point_size: float | None = None) -> QFont:
         FONT_POINT_SIZE if point_size is None else max(1.0, float(point_size))
     )
     return font
+
+
+def repolish(widget) -> None:
+    """动态切换 objectName / 属性后重新应用 QSS，同时保住用户调大过的字号。"""
+    font = widget.font()
+    pt = float(font.pointSizeF())
+    style = widget.style()
+    if style is not None:
+        style.unpolish(widget)
+        style.polish(widget)
+    if pt > 0 and abs(float(widget.font().pointSizeF()) - pt) > 1e-4:
+        updated = widget.font()
+        updated.setPointSizeF(pt)
+        widget.setFont(updated)
 
 
 def apply_theme(app: QApplication) -> None:

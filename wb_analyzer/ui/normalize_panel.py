@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
     QComboBox,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -200,12 +201,30 @@ class NormalizePanel(QWidget):
     importLcRequested = Signal()
     exportNormalizedRequested = Signal()
     controlLaneChanged = Signal(int)
+    nextMembraneRequested = Signal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._updating = False
         self._last_suggested = ""
         self._last_rows: list = []
+        self._guide_action_payload = ""
+
+        guide_strip = QFrame()
+        guide_strip.setObjectName("guideStrip")
+        guide_layout = QHBoxLayout(guide_strip)
+        guide_layout.setContentsMargins(8, 5, 8, 5)
+        guide_layout.setSpacing(6)
+        self._guide_label = ElidedLabel(
+            "1. 录内参膜 → 2. 录目标膜（同分组）→ 自动计算 Fold Change"
+        )
+        self._guide_btn = QPushButton("")
+        self._guide_btn.setObjectName("accentButton")
+        self._guide_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._guide_btn.hide()
+        self._guide_btn.clicked.connect(self._on_guide_action)
+        guide_layout.addWidget(self._guide_label, 1)
+        guide_layout.addWidget(self._guide_btn)
 
         entry_box = QGroupBox("① 录入当前膜")
         self._source_chip = ElidedLabel(DEFAULT_SOURCE_HINT)
@@ -263,6 +282,7 @@ class NormalizePanel(QWidget):
         add_button.setObjectName("accentButton")
         add_button.setToolTip("把当前定量结果按上面的类型 / 蛋白名 / 分组存入历史（输入框内按回车同样生效）")
         add_button.clicked.connect(self.addRequested)
+        self._add_button = add_button
         self._protein_edit.returnPressed.connect(self.addRequested)
         self._group_edit.returnPressed.connect(self.addRequested)
 
@@ -379,6 +399,7 @@ class NormalizePanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
+        layout.addWidget(guide_strip)
         layout.addWidget(entry_box)
         layout.addWidget(tables_splitter, 1)
 
@@ -397,6 +418,27 @@ class NormalizePanel(QWidget):
         self._source_chip.setStyleSheet(
             f"color: {theme.TEXT}; border-color: {theme.ACCENT_DIM};"
         )
+
+    def set_workflow_status(
+        self, text: str, action_label: str = "", action_payload: str = ""
+    ) -> None:
+        """更新顶部双膜配对进度提示与承接动作按钮。"""
+        self._guide_label.setText(text)
+        self._guide_action_payload = str(action_payload or "")
+        if action_label and self._guide_action_payload:
+            self._guide_btn.setText(action_label)
+            self._guide_btn.show()
+        else:
+            self._guide_btn.hide()
+
+    def set_add_emphasized(self, emphasized: bool) -> None:
+        """从结果页带入数据准备加入历史时，高亮「加入配对列表」完成确认。"""
+        self._add_button.setObjectName("primaryButton" if emphasized else "accentButton")
+        theme.repolish(self._add_button)
+
+    def _on_guide_action(self) -> None:
+        if self._guide_action_payload:
+            self.nextMembraneRequested.emit(self._guide_action_payload)
 
     def suggest_protein_name(self, name: str) -> None:
         """若用户未手改过蛋白名，填入从文件名提取的建议名。"""
@@ -536,15 +578,10 @@ class NormalizePanel(QWidget):
             note_item = _text_item(_short_note(note), note)
             self.result_table.setItem(row_index, RESULT_NOTE_COLUMN, note_item)
             self._paint_row(row_index, cross, bool(note))
-        # 全表健康无备注时隐藏备注列，让 Fold Change 在窄停靠栏里完整露出
+        # 全表健康无备注时隐藏备注列，按内容宽度完整露出 Fold Change 表头
         self.result_table.setColumnHidden(RESULT_NOTE_COLUMN, not has_any_note)
         result_header = self.result_table.horizontalHeader()
-        result_header.setSectionResizeMode(
-            5,
-            QHeaderView.ResizeMode.ResizeToContents
-            if has_any_note
-            else QHeaderView.ResizeMode.Stretch,
-        )
+        result_header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
 
     def _paint_row(self, row_index: int, cross_origin: bool, has_note: bool) -> None:
         for column in range(self.result_table.columnCount()):

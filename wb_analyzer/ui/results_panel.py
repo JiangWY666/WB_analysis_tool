@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -146,6 +147,10 @@ class ResultsPanel(QWidget):
     laneSelected = Signal(int)
     selectionChanged = Signal(list)  # 选中行的原始索引集合（用户操作时发出）
     sendToNormalizeRequested = Signal(str)  # "loading_control" | "target"
+    openImageRequested = Signal()
+    drawRoiRequested = Signal()
+    autoDetectRequested = Signal()
+    exportDataRequested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -195,40 +200,101 @@ class ResultsPanel(QWidget):
                 item.setToolTip(tip)
         self._apply_columns()
 
+        self._empty_card = QFrame()
+        self._empty_card.setObjectName("emptyStateCard")
+        empty_layout = QVBoxLayout(self._empty_card)
+        empty_layout.setContentsMargins(16, 18, 16, 18)
+        empty_layout.setSpacing(10)
+        empty_layout.addStretch(1)
+
+        self._empty_title = QLabel("尚未打开图片")
+        self._empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_font = self._empty_title.font()
+        empty_font.setWeight(empty_font.Weight.DemiBold)
+        self._empty_title.setFont(empty_font)
+
+        self._empty_desc = QLabel(
+            "打开或拖入 WB 图片后，在画布拖出青色 ROI 框住整行条带即可自动定量。"
+        )
+        self._empty_desc.setObjectName("dimHint")
+        self._empty_desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty_desc.setWordWrap(True)
+
+        empty_btns = QHBoxLayout()
+        empty_btns.setSpacing(6)
+        empty_btns.addStretch(1)
+        self._empty_open_btn = QPushButton("打开图片…")
+        self._empty_open_btn.setObjectName("primaryButton")
+        self._empty_open_btn.setIcon(icons.icon("open", "#071b29", 13))
+        self._empty_open_btn.clicked.connect(self.openImageRequested)
+
+        self._empty_roi_btn = QPushButton("去框选 ROI")
+        self._empty_roi_btn.setObjectName("accentButton")
+        self._empty_roi_btn.setIcon(icons.icon("roi", theme.ACCENT_HOVER, 13))
+        self._empty_roi_btn.clicked.connect(self.drawRoiRequested)
+
+        self._empty_auto_btn = QPushButton("整图自动检测")
+        self._empty_auto_btn.setObjectName("compactButton")
+        self._empty_auto_btn.setIcon(icons.icon("auto_detect", theme.TEXT_DIM, 13))
+        self._empty_auto_btn.clicked.connect(self.autoDetectRequested)
+
+        empty_btns.addWidget(self._empty_open_btn)
+        empty_btns.addWidget(self._empty_roi_btn)
+        empty_btns.addWidget(self._empty_auto_btn)
+        empty_btns.addStretch(1)
+
+        empty_layout.addWidget(self._empty_title)
+        empty_layout.addWidget(self._empty_desc)
+        empty_layout.addLayout(empty_btns)
+        empty_layout.addStretch(1)
+
+        self._stack = QStackedWidget()
+        self._stack.addWidget(self._empty_card)
+        self._stack.addWidget(self.table)
+        self._stack.setCurrentIndex(0)
+
         bridge_card = QFrame()
         bridge_card.setObjectName("kpiStrip")
         bridge = QHBoxLayout(bridge_card)
         bridge.setContentsMargins(10, 6, 8, 6)
-        bridge.setSpacing(6)
-        bridge_label = QLabel("送入归一化")
+        bridge.setSpacing(5)
+        bridge_label = QLabel("下一步")
         bridge_label.setObjectName("dimHint")
         self._send_lc_btn = QPushButton("记为内参")
-        self._send_lc_btn.setObjectName("compactButton")
-        self._send_lc_btn.setIcon(icons.icon("arrow_right", theme.TEXT_DIM, 13))
-        self._send_lc_btn.setToolTip("把当前定量结果带到「归一化」页并设为内参 (Loading Control)")
+        self._send_lc_btn.setObjectName("accentButton")
+        self._send_lc_btn.setIcon(icons.icon("arrow_right", theme.ACCENT_HOVER, 13))
+        self._send_lc_btn.setToolTip("把当前定量结果带到「3 归一化」并设为内参 (Loading Control)")
         self._send_lc_btn.clicked.connect(
             lambda: self.sendToNormalizeRequested.emit("loading_control")
         )
         self._send_target_btn = QPushButton("记为目标")
-        self._send_target_btn.setObjectName("accentButton")
-        self._send_target_btn.setIcon(icons.icon("arrow_right", theme.ACCENT, 13))
-        self._send_target_btn.setToolTip("把当前定量结果带到「归一化」页并设为目标蛋白")
+        self._send_target_btn.setObjectName("compactButton")
+        self._send_target_btn.setIcon(icons.icon("arrow_right", theme.TEXT_DIM, 13))
+        self._send_target_btn.setToolTip("把当前定量结果带到「3 归一化」并设为目标蛋白")
         self._send_target_btn.clicked.connect(
             lambda: self.sendToNormalizeRequested.emit("target")
         )
+        self._export_btn = QPushButton("导出数据")
+        self._export_btn.setObjectName("primaryButton")
+        self._export_btn.setIcon(icons.icon("export_data", "#071b29", 13))
+        self._export_btn.setToolTip("单膜可直接导出原始灰度 CSV（Ctrl+E）")
+        self._export_btn.clicked.connect(self.exportDataRequested)
         self._send_lc_btn.setEnabled(False)
         self._send_target_btn.setEnabled(False)
+        self._export_btn.setEnabled(False)
         bridge.addWidget(bridge_label)
         bridge.addStretch(1)
         bridge.addWidget(self._send_lc_btn)
         bridge.addWidget(self._send_target_btn)
+        bridge.addWidget(self._export_btn)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
         layout.addWidget(header_card)
-        layout.addWidget(self.table, 1)
+        layout.addWidget(self._stack, 1)
         layout.addWidget(bridge_card)
+        self.set_empty_context(False)
 
         copy_button.clicked.connect(self.copy_selected)
         delete_button.clicked.connect(self._request_delete)
@@ -345,6 +411,7 @@ class ResultsPanel(QWidget):
                 self.table.setItem(row, col, item)
             self._apply_usage(row, row)
         self.table.setSortingEnabled(True)
+        self._stack.setCurrentIndex(1 if self._measurements else 0)
         self._apply_columns()
         self._refresh_summary()
 
@@ -392,6 +459,44 @@ class ResultsPanel(QWidget):
         usage.setForeground(QColor(theme.TEXT_DIM) if adopted else UNUSED_COLOR)
         usage.setToolTip(ADOPTED_TIP if adopted else UNUSED_TIP)
 
+    def set_empty_context(self, has_image: bool) -> None:
+        """空结果态随“是否已打开图片”切换引导文案与操作入口。"""
+        if has_image:
+            self._empty_title.setText("尚未定量条带")
+            self._empty_desc.setText(
+                "在左侧画布按住左键拖出青色 ROI 框住整行条带，松手后灰度结果将自动出现在这里。"
+            )
+            self._empty_open_btn.hide()
+            self._empty_roi_btn.show()
+            self._empty_auto_btn.show()
+        else:
+            self._empty_title.setText("尚未打开图片")
+            self._empty_desc.setText(
+                "先在左侧画布打开或拖入 WB 图片，框选 ROI 后这里会自动列出各条带灰度。"
+            )
+            self._empty_open_btn.show()
+            self._empty_roi_btn.hide()
+            self._empty_auto_btn.hide()
+
+    def set_workflow_hint(self, has_lc_in_group: bool) -> None:
+        """已有内参时把「记为目标」升为主高亮；否则默认突出「导出数据」与「记为内参」。"""
+        if has_lc_in_group:
+            self._send_target_btn.setObjectName("primaryButton")
+            self._send_target_btn.setIcon(icons.icon("arrow_right", "#071b29", 13))
+            self._send_lc_btn.setObjectName("compactButton")
+            self._send_lc_btn.setIcon(icons.icon("arrow_right", theme.TEXT_DIM, 13))
+            self._export_btn.setObjectName("compactButton")
+            self._export_btn.setIcon(icons.icon("export_data", theme.TEXT_DIM, 13))
+        else:
+            self._export_btn.setObjectName("primaryButton")
+            self._export_btn.setIcon(icons.icon("export_data", "#071b29", 13))
+            self._send_lc_btn.setObjectName("accentButton")
+            self._send_lc_btn.setIcon(icons.icon("arrow_right", theme.ACCENT_HOVER, 13))
+            self._send_target_btn.setObjectName("compactButton")
+            self._send_target_btn.setIcon(icons.icon("arrow_right", theme.TEXT_DIM, 13))
+        for btn in (self._send_lc_btn, self._send_target_btn, self._export_btn):
+            theme.repolish(btn)
+
     def _refresh_summary(self) -> None:
         text = _summary(self._measurements)
         if self._measurements and self._unused:
@@ -400,6 +505,7 @@ class ResultsPanel(QWidget):
         has_rows = bool(self._measurements)
         self._send_lc_btn.setEnabled(has_rows)
         self._send_target_btn.setEnabled(has_rows)
+        self._export_btn.setEnabled(has_rows)
 
     def measurements(self) -> list:
         return list(self._measurements)

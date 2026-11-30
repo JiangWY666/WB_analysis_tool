@@ -31,6 +31,7 @@ from PySide6.QtGui import (
     QCloseEvent,
     QDragEnterEvent,
     QDropEvent,
+    QIcon,
     QKeySequence,
     QShortcut,
 )
@@ -132,8 +133,10 @@ from .figure_export_dialog import (
 from .normalize_panel import NormalizePanel
 from .profile_panel import ProfilePanel
 from .results_panel import ResultsPanel
+from .sample_blot import DEMO_LC_TITLE, DEMO_TARGET_TITLE, make_demo_blot_pair
 from .settings_dialog import SettingsDialog
 from .widgets import ElidedLabel
+from .workflow_bar import WorkflowGuideBar, compute_workflow_state
 from .workers import cancel_all as cancel_workers
 from .workers import run_async
 
@@ -899,6 +902,7 @@ class MainWindow(QMainWindow):
         self._quant_timer.timeout.connect(self._auto_quantify)
 
         self.canvas = BlotCanvas(self)
+        self.workflow_bar = WorkflowGuideBar(self)
         # 诊断条横在画布正上方：ROI 自检要在用户改 ROI 的当下看得见，那会儿他
         # 多半停在“调整”页而不是结果页。它只占一行，没有诊断时整条隐藏。
         self.diagnostics = DiagnosticsBar(self, prefix="定量自检")
@@ -909,6 +913,7 @@ class MainWindow(QMainWindow):
         central_layout.setContentsMargins(0, 0, 0, 0)
         central_layout.setSpacing(0)
         central_layout.addWidget(self.doc_tabs)
+        central_layout.addWidget(self.workflow_bar)
         central_layout.addWidget(self.diagnostics)
         central_layout.addWidget(self.canvas, 1)
         self.setCentralWidget(central)
@@ -927,6 +932,7 @@ class MainWindow(QMainWindow):
         self._restore_settings()
         self._refresh_normalize()
         self._update_action_states()
+        self._refresh_workflow_guide()
         self._set_status()
 
     _EMPTY_STATE: _Snapshot = _Snapshot(None, (), None, True, "", 0.0, 0, (), None)
@@ -984,7 +990,7 @@ class MainWindow(QMainWindow):
         self.act_quant = QAction(
             icons.icon(
                 "quantify",
-                "#071b29",
+                theme.TEXT,
                 16,
                 active_color="#071b29",
                 disabled_color=theme.TEXT_DISABLED,
@@ -1047,6 +1053,12 @@ class MainWindow(QMainWindow):
         self.act_roi_check.setToolTip(
             "开启后在画布上方显示 ROI 留白与分隔线自检提示，并在画布上标出相关条带与留白带（默认关闭以保持画布清爽）"
         )
+        self.act_workflow_guide = QAction("显示流程引导栏", self)
+        self.act_workflow_guide.setCheckable(True)
+        self.act_workflow_guide.setChecked(True)
+        self.act_workflow_guide.setToolTip(
+            "在画布上方显示 4 步进度与操作引导条，随时告知当前步骤与下一步点哪里"
+        )
         self.act_reset_layout = QAction("重置布局", self)
         self.act_reset_layout.setToolTip(
             "把控制面板与强度剖面拉回出厂位置（右侧 / 底部）并全部显示出来，"
@@ -1080,7 +1092,7 @@ class MainWindow(QMainWindow):
         self.addAction(self.act_last_doc)
 
     def _build_adjust_tab(self) -> None:
-        rotate_box = QGroupBox("旋转与对齐")
+        rotate_box = QGroupBox("校直与旋转（图歪时用）")
         self.rotation_slider = QSlider(Qt.Orientation.Horizontal)
         self.rotation_slider.setRange(
             -int(MAX_STRAIGHTEN_ANGLE * 10), int(MAX_STRAIGHTEN_ANGLE * 10)
@@ -1104,12 +1116,20 @@ class MainWindow(QMainWindow):
         rotate_row.addWidget(zero_button)
         self.ruler_label = ElidedLabel("标尺：未测量")
         self.ruler_label.setObjectName("dimHint")
+        self.ruler_tool_button = QPushButton("标尺画线")
+        self.ruler_tool_button.setObjectName("compactButton")
+        self.ruler_tool_button.setIcon(icons.icon("ruler", theme.TEXT_DIM, 13))
+        self.ruler_tool_button.setToolTip(_TOOL_TIPS[Tool.RULER])
+        self.ruler_tool_button.clicked.connect(
+            lambda: (
+                self._select_tool(Tool.RULER),
+                self._set_status(_TOOL_TIPS[Tool.RULER]),
+            )
+        )
         self.tilt_button = QPushButton("自动测倾角")
         self.tilt_button.setObjectName("compactButton")
         self.tilt_button.setToolTip(TILT_BUTTON_TIP)
         self.tilt_button.clicked.connect(self._measure_tilt)
-        ruler_row = QHBoxLayout()
-        ruler_row.setSpacing(5)
         horizontal_button = QPushButton("旋正为水平")
         horizontal_button.setObjectName("compactButton")
         vertical_button = QPushButton("旋正为垂直")
@@ -1121,17 +1141,21 @@ class MainWindow(QMainWindow):
             )
         horizontal_button.clicked.connect(partial(self._apply_ruler, "horizontal"))
         vertical_button.clicked.connect(partial(self._apply_ruler, "vertical"))
-        ruler_row.addWidget(self.tilt_button)
-        ruler_row.addWidget(horizontal_button)
-        ruler_row.addWidget(vertical_button)
-        ruler_row.addStretch(1)
+        ruler_grid = QGridLayout()
+        ruler_grid.setContentsMargins(0, 0, 0, 0)
+        ruler_grid.setHorizontalSpacing(6)
+        ruler_grid.setVerticalSpacing(5)
+        ruler_grid.addWidget(self.ruler_tool_button, 0, 0)
+        ruler_grid.addWidget(self.tilt_button, 0, 1)
+        ruler_grid.addWidget(horizontal_button, 1, 0)
+        ruler_grid.addWidget(vertical_button, 1, 1)
         rotate_layout = QVBoxLayout(rotate_box)
         rotate_layout.setSpacing(5)
         rotate_layout.addLayout(rotate_row)
-        rotate_layout.addLayout(ruler_row)
+        rotate_layout.addLayout(ruler_grid)
         rotate_layout.addWidget(self.ruler_label)
 
-        detect_box = QGroupBox("极性与自动检测")
+        detect_box = QGroupBox("自动检测与极性（可选）")
         self.weak_slider = QSlider(Qt.Orientation.Horizontal)
         self.weak_slider.setRange(0, 100)
         self.weak_slider.setValue(55)
@@ -1157,6 +1181,11 @@ class MainWindow(QMainWindow):
             "普通白底深带选“深色条带”；黑底化学发光选“浅色条带”。一般保持自动即可——"
             "自动是按原生位深的直方图判的，只有在整张图几乎被条带占满时才会判错。"
         )
+        self.auto_detect_button = QPushButton("整图自动检测条带")
+        self.auto_detect_button.setObjectName("compactButton")
+        self.auto_detect_button.setIcon(icons.icon("auto_detect", theme.TEXT_DIM, 13))
+        self.auto_detect_button.setToolTip(self.act_auto.toolTip())
+        self.auto_detect_button.clicked.connect(lambda: self._run_auto())
         detect_form = QFormLayout()
         detect_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         detect_form.setVerticalSpacing(5)
@@ -1166,6 +1195,7 @@ class MainWindow(QMainWindow):
         detect_layout = QVBoxLayout(detect_box)
         detect_layout.setSpacing(5)
         detect_layout.addLayout(detect_form)
+        detect_layout.addWidget(self.auto_detect_button)
 
         roi_box = QGroupBox("ROI 与泳道定量")
         self.lane_spin = QSpinBox()
@@ -1286,9 +1316,9 @@ class MainWindow(QMainWindow):
 
     def _build_docks(self) -> None:
         tabs = QTabWidget()
-        tabs.addTab(self._adjust_tab, "调整")
-        tabs.addTab(self.results_panel, "结果")
-        tabs.addTab(self.normalize_panel, "归一化")
+        tabs.addTab(self._adjust_tab, "1 调整")
+        tabs.addTab(self.results_panel, "2 结果")
+        tabs.addTab(self.normalize_panel, "3 归一化")
         tabs.setMinimumWidth(CONTROL_DOCK_MIN_PX)
         # 默认 Ctrl+Tab 会切「调整 / 结果 / 归一化」，抢掉文档标签的浏览器式切换
         self._tabs = tabs
@@ -1353,6 +1383,7 @@ class MainWindow(QMainWindow):
         toolbar.setIconSize(QSize(16, 16))
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.addToolBar(toolbar)
+        self._main_toolbar = toolbar
 
         toolbar.addAction(self.act_open)
         # 关闭入口就摆在"打开"旁边：这是用户找它的第一个地方，藏进菜单等于没有
@@ -1363,17 +1394,17 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
         toolbar.addAction(self.act_auto)
         toolbar.addAction(self.act_quant)
-        quant_button = toolbar.widgetForAction(self.act_quant)
-        if quant_button is not None:
-            quant_button.setObjectName("primaryButton")
-            quant_button.style().unpolish(quant_button)
-            quant_button.style().polish(quant_button)
         toolbar.addSeparator()
         toolbar.addAction(self.act_export_data)
         toolbar.addAction(self.act_export_figure)
         toolbar.addSeparator()
         toolbar.addAction(self.act_fit)
         toolbar.addAction(self.act_100)
+        self._toolbar_highlight_specs = (
+            (self.act_open, "open"),
+            (self.act_quant, "quantify"),
+            (self.act_export_data, "export_data"),
+        )
 
     def _build_menus(self) -> None:
         menubar = self.menuBar()
@@ -1410,6 +1441,7 @@ class MainWindow(QMainWindow):
         view_menu.addSeparator()
         view_menu.addAction(self.act_guides)
         view_menu.addAction(self.act_roi_check)
+        view_menu.addAction(self.act_workflow_guide)
         view_menu.addSeparator()
         # 面板开关单独收进一个子菜单：以前它们混在一串缩放动作后面，关掉面板的
         # 用户在这一长条里认不出哪一项是"把它加回来"。
@@ -1490,6 +1522,12 @@ class MainWindow(QMainWindow):
         self.canvas.roiClearRequested.connect(self._clear_roi)
         self.canvas.resegmentRequested.connect(self._reset_separators)
         self.canvas.guidesToggled.connect(self.act_guides.setChecked)
+        self.canvas.openRequested.connect(self._choose_image)
+        self.canvas.demoRequested.connect(self._open_demo_blots)
+        self.canvas.recentOpenRequested.connect(self._open_recent)
+
+        self.workflow_bar.actionTriggered.connect(self._on_workflow_action)
+        self.workflow_bar.stepClicked.connect(self._on_workflow_step_clicked)
 
         self.profile_panel.separatorsChanged.connect(self._on_profile_separators_changed)
         self.profile_panel.editCommitted.connect(self._on_separators_committed)
@@ -1502,6 +1540,16 @@ class MainWindow(QMainWindow):
         self.results_panel.sendToNormalizeRequested.connect(
             self._send_current_to_normalize
         )
+        self.results_panel.openImageRequested.connect(self._choose_image)
+        self.results_panel.drawRoiRequested.connect(
+            lambda: (
+                self._select_tool(Tool.ROI),
+                self.canvas.setFocus(Qt.FocusReason.OtherFocusReason),
+                self._set_status("请在左侧画布按住左键拖出青色 ROI 框住整行条带。"),
+            )
+        )
+        self.results_panel.autoDetectRequested.connect(lambda: self._run_auto())
+        self.results_panel.exportDataRequested.connect(self._export_data)
 
         self.normalize_panel.addRequested.connect(self._on_add_to_history)
         self.normalize_panel.deleteHistoryRequested.connect(self._on_delete_history)
@@ -1516,6 +1564,10 @@ class MainWindow(QMainWindow):
         self.normalize_panel.controlLaneChanged.connect(
             lambda _v: self._refresh_normalize()
         )
+        self.normalize_panel.nextMembraneRequested.connect(
+            self._on_next_membrane_requested
+        )
+        self._tabs.currentChanged.connect(lambda _idx: self._refresh_workflow_guide())
 
         self.rotation_slider.valueChanged.connect(self._on_slider_rotation)
         self.rotation_spin.valueChanged.connect(self._on_spin_rotation)
@@ -1544,6 +1596,7 @@ class MainWindow(QMainWindow):
         self.act_rot_right.triggered.connect(partial(self._rotate_90, True))
         self.act_guides.toggled.connect(self._on_guides_toggled)
         self.act_roi_check.toggled.connect(self._on_roi_check_toggled)
+        self.act_workflow_guide.toggled.connect(self._on_workflow_guide_toggled)
         self.act_reset_layout.triggered.connect(self._reset_layout)
         self.act_settings.triggered.connect(self._show_settings)
         self.act_exit.triggered.connect(self.close)
@@ -1850,6 +1903,8 @@ class MainWindow(QMainWindow):
         self._pixel_lru.clear()
         self._pending_reload = None
         self._rebuild_tab_bar()
+        self.normalize_panel.set_add_emphasized(False)
+        self._refresh_workflow_guide()
 
     def _unhistoried_band_count(self) -> int:
         """当前这批结果里还没进过归一化历史的条带数。
@@ -1917,9 +1972,14 @@ class MainWindow(QMainWindow):
         self._drain_open_queue()
 
     def _open_blot_in_new_tab(
-        self, blot, *, path: Path | str | None = None, abandoned: bool = False
+        self,
+        blot,
+        *,
+        path: Path | str | None = None,
+        title: str | None = None,
+        abandoned: bool = False,
     ) -> None:
-        """把一张已解码的膜放进新标签（加载完成 / 测试装数组）。"""
+        """把一张已解码的膜放进新标签（加载完成 / 测试装数组 / 内置示例）。"""
         path = Path(path) if path is not None else getattr(blot, "path", None)
         if self._docs:
             self._flush_pending_live_jobs()
@@ -1927,19 +1987,55 @@ class MainWindow(QMainWindow):
             self._harvest_current()
         self._clear_live_document_ui(drop_jobs=False, clear_canvas=False)
         self._reset_detection_defaults()
-        doc = self._make_document(path)
+        doc = self._make_document(path, title=title)
         self._docs.append(doc)
         self._active_id = doc.doc_id
-        self._install_blot_pixels(blot, path, abandoned=abandoned)
+        self._install_blot_pixels(blot, path, title=title, abandoned=abandoned)
         self._harvest_current()
         self._append_tab(doc)
         self._touch_resident(doc.doc_id)
+        self.normalize_panel.set_add_emphasized(False)
         # 活状态已经是新标签：忙碌条 / 取消按钮 / 画布锁必须跟着切走，
         # 不能继续显示上一张还在跑的定量。
         self._refresh_busy_ui()
+        self._refresh_workflow_guide()
+
+    def _find_doc_by_title(self, title: str) -> int | None:
+        for index, doc in enumerate(self._docs):
+            if doc.path is None and doc.title == title:
+                return index
+        return None
+
+    def _open_demo_blots(self) -> None:
+        """打开内置 16 位 Actin 内参 + 目标蛋白示例双膜，零配置试手全流程。"""
+        existing_lc = self._find_doc_by_title(DEMO_LC_TITLE)
+        existing_target = self._find_doc_by_title(DEMO_TARGET_TITLE)
+        if existing_lc is not None and existing_target is not None:
+            self._switch_to_index(existing_lc)
+            self._select_tool(Tool.ROI)
+            self._set_status(
+                "示例双膜已打开：请在当前「示例_Actin_内参」上拖出青色 ROI 框体验完整流程。"
+            )
+            return
+        (lc_title, lc_blot), (target_title, target_blot) = make_demo_blot_pair()
+        if existing_target is None:
+            self._open_blot_in_new_tab(target_blot, path=None, title=target_title)
+        if existing_lc is None:
+            self._open_blot_in_new_tab(lc_blot, path=None, title=lc_title)
+        else:
+            self._switch_to_index(existing_lc)
+        self._select_tool(Tool.ROI)
+        self._set_status(
+            "已载入双膜示例（Actin 内参 + 目标蛋白）：先在当前膜上拖出 ROI 框，松手即自动定量。"
+        )
 
     def _install_blot_pixels(
-        self, blot, path: Path | None, *, abandoned: bool = False
+        self,
+        blot,
+        path: Path | None,
+        *,
+        title: str | None = None,
+        abandoned: bool = False,
     ) -> None:
         self._blot_loaded = blot
         self._blot_original = blot
@@ -1951,7 +2047,7 @@ class MainWindow(QMainWindow):
             self._add_recent(path)
         self._update_window_title()
         self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
-        name = path.name if path is not None else "未命名"
+        name = path.name if path is not None else (title or "未命名")
         loaded = f"已加载 {name}（{blot.width}×{blot.height}，{blot.bit_depth} 位）。"
         self._select_tool(Tool.ROI)
         self._sync_roi_fields()
@@ -1980,6 +2076,7 @@ class MainWindow(QMainWindow):
             self._touch_resident(doc.doc_id)
             self._update_window_title()
             self._sync_normalize_source_chip()
+            self._refresh_workflow_guide()
             return
         doc = self._current_doc()
         if doc is None:
@@ -1993,6 +2090,7 @@ class MainWindow(QMainWindow):
         self._harvest_current()
         self._update_window_title()
         self._sync_normalize_source_chip()
+        self._refresh_workflow_guide()
 
     # ------------------------------------------------------------------ 多文档标签
 
@@ -2291,12 +2389,14 @@ class MainWindow(QMainWindow):
         self._apply_document(target)
         self._sync_tab_current(index)
         self._touch_resident(target.doc_id)
+        self.normalize_panel.set_add_emphasized(False)
         messages = self._visible_job_messages()
         if messages:
             self._refresh_busy_ui(messages[-1])
         else:
             self._refresh_busy_ui()
             self._set_status()
+        self._refresh_workflow_guide()
 
     def _on_tab_current_changed(self, index: int) -> None:
         if self._syncing_tabs or index < 0:
@@ -2936,6 +3036,7 @@ class MainWindow(QMainWindow):
         if drawn:
             message += "画布上的虚线就是这个角度，与条带平行才可用。"
         self._set_status(message)
+        self._refresh_workflow_guide()
 
     def _on_tilt_failed(self, epoch: int, version: int, message: str, doc_id=None) -> None:
         owner = self._active_id if doc_id is None else doc_id
@@ -2970,8 +3071,10 @@ class MainWindow(QMainWindow):
 
     def _dismiss_ruler_popup(self) -> None:
         self._ruler_popup.hide()
+        self._tilt_guide_angle = None
         self.canvas.clear_ruler()
         self._set_status("已取消标尺旋正。")
+        self._refresh_workflow_guide()
 
     def _apply_ruler(self, orientation: str) -> None:
         if self._blot_loaded is None:
@@ -2988,6 +3091,7 @@ class MainWindow(QMainWindow):
         self._ruler_popup.hide()
         self.canvas.clear_ruler()
         self._ruler_angle = None
+        self._tilt_guide_angle = None
         self.ruler_label.setText(
             "标尺：已应用旋正（未转足）" if clamped else "标尺：已应用旋正"
         )
@@ -3004,6 +3108,7 @@ class MainWindow(QMainWindow):
             )
         else:
             self._set_status(f"已按标尺旋正为{label}（{new_angle:.2f}°）。")
+        self._refresh_workflow_guide()
 
     # ------------------------------------------------------------------ ROI / 分隔线
 
@@ -3841,6 +3946,7 @@ class MainWindow(QMainWindow):
         if owner != self._active_id:
             self._store_quantify_on_doc(owner, result, lanes, report)
             return
+        had_result = self._result is not None and bool(self._result.measurements)
         self._result_expected_bands = self._quant_job_expected
         self._set_result(result, lanes, origin=ORIGIN_ROI, report=report)
         if self._quant_job_state == self._quant_input_state():
@@ -3851,8 +3957,13 @@ class MainWindow(QMainWindow):
             self._quant_timer.start()
         self._absorb_result_state()
         self._update_action_states()
-        if self._quant_was_manual and self._tabs.currentWidget() is self._adjust_tab:
+        if (
+            (self._quant_was_manual or not had_result)
+            and result.measurements
+            and self._tabs.currentWidget() is self._adjust_tab
+        ):
             self._tabs.setCurrentWidget(self.results_panel)
+        self._refresh_workflow_guide()
         lane_count = (
             len(lanes) if lanes else len({m.lane for m in result.measurements}) or 1
         )
@@ -4093,25 +4204,36 @@ class MainWindow(QMainWindow):
     def _suggested_protein_name(self) -> str:
         doc = self._current_doc()
         path = doc.path if doc is not None else getattr(self._blot, "path", None)
-        if not path:
+        if path:
+            stem = Path(path).stem
+        elif doc is not None and doc.title and doc.title != "未命名":
+            stem = doc.title
+        else:
             return ""
-        stem = Path(path).stem
+        cleaned = re.sub(r"^示例[_\-\s]*", "", stem)
         cleaned = re.sub(
-            r"(?:[_\-\s]*(?:signal|blot|gel|wb|\(\d+\)|\d+))+$",
+            r"(?:[_\-\s]*(?:signal|blot|gel|wb|内参|lc|\(\d+\)|\d+))+$",
             "",
-            stem,
+            cleaned,
             flags=re.IGNORECASE,
         ).strip(" _-")
         return cleaned or stem
 
     def _send_current_to_normalize(self, kind: str) -> None:
-        self._tabs.setCurrentWidget(self.normalize_panel)
+        self._show_panel_tab(self.normalize_panel)
         self.normalize_panel.set_kind(kind)
-        if kind == "target":
-            suggested = self._suggested_protein_name()
-            if suggested:
-                self.normalize_panel.suggest_protein_name(suggested)
+        suggested = self._suggested_protein_name()
+        if suggested and (
+            kind == "target"
+            or any(
+                tag in suggested.lower()
+                for tag in ("actin", "gapdh", "tubulin", "h3", "lamin", "vinculin")
+            )
+        ):
+            self.normalize_panel.suggest_protein_name(suggested)
+        self.normalize_panel.set_add_emphasized(True)
         self.normalize_panel.focus_protein_input()
+        self._refresh_workflow_guide()
 
     # ------------------------------------------------------------------ 条带增删
 
@@ -4318,6 +4440,7 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "无法加入历史", str(exc))
             return
+        self.normalize_panel.set_add_emphasized(False)
         self._refresh_normalize()
         kind_label = "内参" if kind == "loading_control" else "目标蛋白"
         verb = "已更新" if existed else "已加入"
@@ -4354,6 +4477,7 @@ class MainWindow(QMainWindow):
             self.normalize_panel.set_kind("target")
             text += " 类型已自动切到“目标蛋白”，测好目标膜后直接加入即可。"
         self._set_status(text)
+        self._refresh_workflow_guide()
 
     def _mixed_origin_groups(self) -> list[str]:
         """哪些分组里混进了两套背景口径——归一化会直接拒绝给出比值。
@@ -4465,6 +4589,7 @@ class MainWindow(QMainWindow):
         self.normalize_panel.set_diagnosis(self._normalize_diagnosis(rows))
         # 跨口径要出现在诊断条上，而它只在历史变了的时候才可能变
         self._refresh_diagnostics()
+        self._refresh_workflow_guide()
 
     def _on_history_band_pick_changed(self, row: int, pick: str) -> None:
         """历史表里改条带策略：只重新聚合，不重新定量，且可撤销。"""
@@ -4914,6 +5039,9 @@ class MainWindow(QMainWindow):
         doc = self._current_doc()
         if doc is not None and doc.path is not None:
             return Path(doc.path)
+        if doc is not None and doc.title and doc.title != "未命名":
+            safe = re.sub(r'[<>:"/\\|?*]+', "_", doc.title).strip(" _") or "blot"
+            return Path(f"{safe}.tif")
         return Path("blot.png")
 
     def _export_data(self) -> None:
@@ -5009,6 +5137,7 @@ class MainWindow(QMainWindow):
             return
         if has_result:
             self._results_dirty = False
+            self._update_action_states()
         self._last_export_dir = selected
         names = [path.name for path in exported.paths]
         if not names:
@@ -5114,7 +5243,12 @@ class MainWindow(QMainWindow):
         options = dialog.options()
         self._figure_options = options
 
-        stem = blot.path.stem if blot.path else "figure"
+        doc = self._current_doc()
+        stem = (
+            blot.path.stem
+            if blot.path
+            else (doc.title if doc is not None and doc.title != "未命名" else "figure")
+        )
         start_dir = Path(self._last_export_dir or self._last_open_dir or ".")
         filename, selected_filter = QFileDialog.getSaveFileName(
             self,
@@ -5204,6 +5338,310 @@ class MainWindow(QMainWindow):
         self._figure_info_dialog = dialog
         dialog.exec()
 
+    # ------------------------------------------------------------------ 流程引导
+
+    def _show_panel_tab(self, widget: QWidget) -> None:
+        if hasattr(self, "_control_dock"):
+            self._control_dock.show()
+            self._control_dock.raise_()
+        self._tabs.setCurrentWidget(widget)
+
+    def _doc_in_history(self, doc: Document | None) -> bool:
+        if doc is None:
+            return False
+        ver = int(
+            self._result_doc_version
+            if doc.doc_id == self._active_id
+            else getattr(doc, "result_doc_version", -1)
+        )
+        if ver < 0:
+            return False
+        return any(
+            int(getattr(entry, "doc_version", -1)) == ver
+            for entry in self._session.entries
+        )
+
+    def _other_unrecorded_tab_index(self) -> int | None:
+        for index, doc in enumerate(self._docs):
+            if doc.doc_id == self._active_id:
+                continue
+            if not self._doc_in_history(doc):
+                return index
+        return None
+
+    def _on_workflow_guide_toggled(self, checked: bool) -> None:
+        if hasattr(self, "workflow_bar"):
+            self.workflow_bar.setVisible(bool(checked))
+
+    def _set_toolbar_primary(self, target_key: str | None) -> None:
+        if not hasattr(self, "_main_toolbar"):
+            return
+        mapping = {
+            "open": self.act_open,
+            "quant": self.act_quant,
+            "export_data": self.act_export_data,
+        }
+        target_action = mapping.get(target_key) if target_key else None
+        for action, icon_name in getattr(self, "_toolbar_highlight_specs", ()):
+            is_primary = action is target_action and action.isEnabled()
+            btn = self._main_toolbar.widgetForAction(action)
+            if btn is not None:
+                wanted = "primaryButton" if is_primary else ""
+                if btn.objectName() != wanted:
+                    btn.setObjectName(wanted)
+                    theme.repolish(btn)
+            color = "#071b29" if is_primary else theme.TEXT
+            action.setIcon(
+                icons.icon(
+                    icon_name,
+                    color,
+                    16,
+                    active_color="#071b29" if is_primary else theme.ACCENT,
+                    disabled_color=theme.TEXT_DISABLED,
+                )
+            )
+
+    def _refresh_workflow_guide(self) -> None:
+        if not hasattr(self, "workflow_bar") or not hasattr(self, "_tabs"):
+            return
+        has_image = self._blot is not None
+        has_roi = self._roi is not None
+        measurements = list(self._result.measurements) if self._result is not None else []
+        has_result = bool(measurements)
+        band_count = len(measurements)
+        lane_count = self._lane_count(measurements) if has_result else 0
+
+        current_widget = self._tabs.currentWidget()
+        if current_widget is self.results_panel:
+            active_panel = "results"
+        elif current_widget is self.normalize_panel:
+            active_panel = "normalize"
+        else:
+            active_panel = "adjust"
+
+        current_in_history = (
+            has_result
+            and self._result_doc_version >= 0
+            and any(
+                int(getattr(entry, "doc_version", -1)) == int(self._result_doc_version)
+                for entry in self._session.entries
+            )
+        )
+        group = self.normalize_panel.group_name()
+        entries = list(self._session.entries)
+        group_lc = [
+            e for e in entries if e.group == group and e.kind == "loading_control"
+        ]
+        group_target = [e for e in entries if e.group == group and e.kind == "target"]
+        all_lc = [e for e in entries if e.kind == "loading_control"]
+        all_target = [e for e in entries if e.kind == "target"]
+        has_lc_in_group = bool(group_lc)
+        has_target_in_group = bool(group_target)
+        session_lc_name = (
+            group_lc[-1].name if group_lc else (all_lc[-1].name if all_lc else "")
+        )
+        session_target_name = (
+            group_target[-1].name
+            if group_target
+            else (all_target[-1].name if all_target else "")
+        )
+        paired_rows = [
+            row
+            for row in getattr(self.normalize_panel, "_last_rows", ())
+            if getattr(row, "target", None) is not None
+            and getattr(row, "loading_control", None) is not None
+        ]
+        has_paired_norm = bool(paired_rows)
+        paired_group_count = len({row.group for row in paired_rows})
+        paired_row_count = len(paired_rows)
+
+        next_tab_idx = self._other_unrecorded_tab_index()
+        other_title = (
+            self._docs[next_tab_idx].display_name()
+            if next_tab_idx is not None and 0 <= next_tab_idx < len(self._docs)
+            else ""
+        )
+
+        state = compute_workflow_state(
+            has_image=has_image,
+            has_roi=has_roi,
+            has_result=has_result,
+            busy=self._busy,
+            tool_name=self.canvas.tool().value,
+            tilt_guide_angle=self._tilt_guide_angle,
+            result_stale=self._result_stale,
+            band_count=band_count,
+            lane_count=lane_count,
+            results_dirty=self._results_dirty,
+            active_panel=active_panel,
+            current_in_history=current_in_history,
+            has_session_entries=bool(entries),
+            session_lc_name=session_lc_name,
+            session_target_name=session_target_name,
+            has_lc_in_current_group=has_lc_in_group,
+            has_target_in_current_group=has_target_in_group,
+            has_paired_norm=has_paired_norm,
+            paired_group_count=paired_group_count,
+            paired_row_count=paired_row_count,
+            other_unrecorded_tab_title=other_title,
+        )
+        self.workflow_bar.set_state(state)
+        self._set_toolbar_primary(state.toolbar_primary)
+
+        self._tabs.setTabText(0, "1 调整")
+        self._tabs.setTabText(1, f"2 结果 ({band_count})" if has_result else "2 结果")
+        if has_paired_norm:
+            self._tabs.setTabText(2, "3 归一化")
+            self._tabs.setTabIcon(2, icons.icon("check", theme.OK, 12))
+        elif entries:
+            self._tabs.setTabText(2, f"3 归一化 ({len(entries)})")
+            self._tabs.setTabIcon(2, QIcon())
+        else:
+            self._tabs.setTabText(2, "3 归一化")
+            self._tabs.setTabIcon(2, QIcon())
+
+        self.results_panel.set_empty_context(has_image)
+        self.results_panel.set_workflow_hint(has_lc_in_group and not has_target_in_group)
+
+        if has_paired_norm:
+            self.normalize_panel.set_workflow_status(
+                f"配对完成（{paired_row_count} 行 Fold Change），可点下方「复制」或「导出 CSV」"
+            )
+        elif has_lc_in_group and not has_target_in_group:
+            if (
+                has_result
+                and not current_in_history
+                and not self._result_stale
+                and self.normalize_panel.kind() == "target"
+            ):
+                self.normalize_panel.set_workflow_status(
+                    "已带入目标定量结果 · 确认蛋白名后点下方「加入配对列表」完成配对"
+                )
+            elif other_title:
+                short = other_title if len(other_title) <= 10 else other_title[:9] + "…"
+                self.normalize_panel.set_workflow_status(
+                    f"已有内参「{session_lc_name}」· 下一步：切到「{other_title}」定量目标",
+                    f"切到 {short}",
+                    "switch_tab",
+                )
+            else:
+                self.normalize_panel.set_workflow_status(
+                    f"已有内参「{session_lc_name}」· 下一步：打开目标蛋白膜并框选定量",
+                    "打开目标膜…",
+                    "open",
+                )
+        elif has_target_in_group and not has_lc_in_group:
+            if (
+                has_result
+                and not current_in_history
+                and not self._result_stale
+                and self.normalize_panel.kind() == "loading_control"
+            ):
+                self.normalize_panel.set_workflow_status(
+                    "已带入内参定量结果 · 确认蛋白名后点下方「加入配对列表」完成配对"
+                )
+            elif other_title:
+                short = other_title if len(other_title) <= 10 else other_title[:9] + "…"
+                self.normalize_panel.set_workflow_status(
+                    f"已有目标「{session_target_name}」· 下一步：切到「{other_title}」定量内参",
+                    f"切到 {short}",
+                    "switch_tab",
+                )
+            else:
+                self.normalize_panel.set_workflow_status(
+                    f"已有目标「{session_target_name}」· 下一步：打开内参膜并框选定量",
+                    "打开内参膜…",
+                    "open",
+                )
+        elif has_result and not self._result_stale:
+            self.normalize_panel.set_workflow_status(
+                "当前结果已就绪 · 选好「内参 LC / 目标蛋白」并确认名称后点「加入配对列表」"
+            )
+        else:
+            self.normalize_panel.set_workflow_status(
+                "1. 录内参膜 → 2. 录目标膜（同分组）→ 自动计算 Fold Change"
+            )
+
+    def _on_workflow_action(self, action_id: str) -> None:
+        if action_id == "open":
+            self._choose_image()
+        elif action_id == "demo":
+            self._open_demo_blots()
+        elif action_id == "tool_roi":
+            self._select_tool(Tool.ROI)
+            self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+            self._set_status(_TOOL_TIPS[Tool.ROI])
+        elif action_id == "tool_ruler":
+            self._select_tool(Tool.RULER)
+            self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+            self._set_status(_TOOL_TIPS[Tool.RULER])
+        elif action_id == "tool_adjust":
+            self._select_tool(Tool.ADJUST)
+            self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+            self._set_status(_TOOL_TIPS[Tool.ADJUST])
+        elif action_id == "apply_tilt_h":
+            self._apply_ruler("horizontal")
+        elif action_id == "clear_tilt":
+            self._tilt_guide_angle = None
+            self._ruler_angle = None
+            self.ruler_label.setText("标尺：未测量")
+            self.canvas.clear_ruler()
+            self._set_status("已忽略倾角参考线。")
+            self._refresh_workflow_guide()
+        elif action_id == "auto_detect":
+            self._run_auto()
+        elif action_id == "quantify":
+            self._run_quantify()
+        elif action_id == "show_results":
+            self._show_panel_tab(self.results_panel)
+        elif action_id == "show_normalize":
+            self._show_panel_tab(self.normalize_panel)
+        elif action_id == "send_lc":
+            self._send_current_to_normalize("loading_control")
+        elif action_id == "send_target":
+            self._send_current_to_normalize("target")
+        elif action_id == "export_data":
+            self._export_data()
+        elif action_id == "export_figure":
+            self._export_figure()
+        elif action_id == "copy_norm":
+            self.normalize_panel.copy_results()
+            self._set_status("已复制全部归一化结果与 Fold Change（TSV），可直接粘贴到 Prism / Excel。")
+        elif action_id == "switch_next_tab":
+            idx = self._other_unrecorded_tab_index()
+            if idx is not None:
+                self._switch_to_index(idx)
+                self._select_tool(Tool.ROI)
+                self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+            else:
+                self._choose_image()
+
+    def _on_workflow_step_clicked(self, step: int) -> None:
+        if step == 1:
+            if self._blot is None:
+                self._choose_image()
+            else:
+                self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+                self._set_status("可在画布上方标签切换已打开的膜图，或按 Ctrl+O 打开新图片。")
+        elif step == 2:
+            if self._blot is None:
+                self._choose_image()
+                return
+            self._show_panel_tab(self._adjust_tab)
+            self._select_tool(Tool.ROI)
+            self.canvas.setFocus(Qt.FocusReason.OtherFocusReason)
+            self._set_status(_TOOL_TIPS[Tool.ROI])
+        elif step == 3:
+            self._show_panel_tab(self.results_panel)
+        elif step == 4:
+            self._show_panel_tab(self.normalize_panel)
+
+    def _on_next_membrane_requested(self, payload: str) -> None:
+        if payload == "switch_tab":
+            self._on_workflow_action("switch_next_tab")
+        else:
+            self._choose_image()
+
     # ------------------------------------------------------------------ 工具 / 视图 / 状态
 
     def _on_tool_action(self, action: QAction) -> None:
@@ -5213,6 +5651,7 @@ class MainWindow(QMainWindow):
                 self._ruler_popup.hide()
             self.canvas.set_tool(tool)
             self._set_status(_TOOL_TIPS[tool])
+            self._refresh_workflow_guide()
 
     def _select_tool(self, tool: Tool) -> None:
         for action in self._tool_group.actions():
@@ -5223,6 +5662,7 @@ class MainWindow(QMainWindow):
         if tool is not Tool.RULER:
             self._ruler_popup.hide()
         self.canvas.set_tool(tool)
+        self._refresh_workflow_guide()
 
     def _on_guides_toggled(self, checked: bool) -> None:
         self.canvas.set_guides_visible(checked)
@@ -5272,10 +5712,15 @@ class MainWindow(QMainWindow):
         self.act_rot_left.setEnabled(has_image and not self._busy)
         self.act_rot_right.setEnabled(has_image and not self._busy)
         self.tilt_button.setEnabled(has_image and not self._tilt_running)
+        if hasattr(self, "ruler_tool_button"):
+            self.ruler_tool_button.setEnabled(has_image and not computing)
+        if hasattr(self, "auto_detect_button"):
+            self.auto_detect_button.setEnabled(has_image and not computing)
         self.act_undo.setEnabled(bool(self._undo) and not self._busy)
         self.act_redo.setEnabled(bool(self._redo) and not self._busy)
         for spin in self.roi_spins.values():
             spin.setEnabled(self._roi is not None and not self._busy)
+        self._refresh_workflow_guide()
 
     def _set_status(self, text: str | None = None) -> None:
         if text is None:
@@ -5298,6 +5743,7 @@ class MainWindow(QMainWindow):
 
     def _rebuild_recent_menu(self) -> None:
         self._recent_menu.clear()
+        self.canvas.set_recent_files(self._recent)
         if not self._recent:
             empty = self._recent_menu.addAction("（空）")
             empty.setEnabled(False)
@@ -5430,6 +5876,15 @@ class MainWindow(QMainWindow):
         self.guides_check.blockSignals(True)
         self.guides_check.setChecked(show_guides)
         self.guides_check.blockSignals(False)
+        show_workflow = str(
+            settings.value("params/show_workflow_guide", "true")
+        ).lower() in ("true", "1")
+        self.act_workflow_guide.setChecked(show_workflow)
+        self.workflow_bar.setVisible(show_workflow)
+        collapsed_workflow = str(
+            settings.value("params/workflow_guide_collapsed", "false")
+        ).lower() in ("true", "1")
+        self.workflow_bar.set_collapsed(collapsed_workflow, emit=False)
 
     def _confirm_discard_results(
         self,
@@ -5533,4 +5988,6 @@ class MainWindow(QMainWindow):
         self._store_figure_options(settings, self._figure_options)
         settings.setValue("params/show_guides", self.act_guides.isChecked())
         settings.setValue("params/snap_separators", self.snap_check.isChecked())
+        settings.setValue("params/show_workflow_guide", self.act_workflow_guide.isChecked())
+        settings.setValue("params/workflow_guide_collapsed", self.workflow_bar.is_collapsed())
         super().closeEvent(event)

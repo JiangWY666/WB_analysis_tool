@@ -261,6 +261,66 @@ class ProfilePanel(QWidget):
         view_box.sigResized.connect(self._on_col_view_changed)
         view_box.sigRangeChanged.connect(self._on_col_view_changed)
 
+        # 空状态轻引导：悬浮居中、不拦截鼠标，保持既有短标题与坐标轴文案不变
+        self._col_empty_hint = self._make_empty_hint(
+            self._col_plot.viewport(),
+            "框选 ROI 后显示泳道横向峰谷 · 可拖动橙线微调泳道",
+        )
+        self._lane_empty_hint = self._make_empty_hint(
+            self._lane_plot.viewport(),
+            "点选画布中的条带，查看该泳道的纵向基线与积分面积",
+        )
+        self._lane_plot.getPlotItem().getViewBox().sigResized.connect(
+            self._position_empty_hints
+        )
+        self._sync_empty_hints()
+
+    @staticmethod
+    def _make_empty_hint(parent: QWidget, text: str) -> QLabel:
+        label = QLabel(text, parent)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setWordWrap(True)
+        label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        label.setStyleSheet(
+            f"background: transparent; color: {theme.TEXT_FAINT}; padding: 4px 12px;"
+        )
+        return label
+
+    def _sync_empty_hints(self) -> None:
+        if not hasattr(self, "_col_empty_hint"):
+            return
+        self._col_empty_hint.setVisible(self._profile is None)
+        self._lane_empty_hint.setVisible(self._current_lane is None)
+        self._position_empty_hints()
+
+    def _position_empty_hints(self, *_args) -> None:
+        if not hasattr(self, "_col_empty_hint"):
+            return
+        for plot, label in (
+            (self._col_plot, self._col_empty_hint),
+            (self._lane_plot, self._lane_empty_hint),
+        ):
+            if not label.isVisible():
+                continue
+            vp = plot.viewport().rect()
+            vb = plot.getPlotItem().getViewBox()
+            vb_rect = plot.mapFromScene(vb.sceneBoundingRect()).boundingRect()
+            bounds = (
+                vb_rect.intersected(vp)
+                if vb_rect.width() > 60 and vb_rect.height() > 24
+                else vp.adjusted(44, 18, -12, -28)
+            )
+            w = max(80, min(bounds.width() - 16, 320))
+            label.setFixedWidth(w)
+            label.adjustSize()
+            x = bounds.left() + max(0, int((bounds.width() - label.width()) / 2.0))
+            y = bounds.top() + max(0, int((bounds.height() - label.height()) / 2.0))
+            label.move(int(x), int(y))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._position_empty_hints()
+
     # ------------------------------------------------------------------ 界面设置
 
     def _title_size(self) -> str:
@@ -467,6 +527,7 @@ class ProfilePanel(QWidget):
             self._col_plot.getPlotItem().enableAutoRange()
         finally:
             self._updating = False
+        self._sync_empty_hints()
 
     def clear_column_profile(self) -> None:
         self._updating = True
@@ -478,6 +539,7 @@ class ProfilePanel(QWidget):
             self._rebuild_regions()
         finally:
             self._updating = False
+        self._sync_empty_hints()
 
     def set_separators(self, separators: list[float]) -> None:
         """程序化同步分隔线位置（不发信号）。"""
@@ -584,6 +646,7 @@ class ProfilePanel(QWidget):
     # ------------------------------------------------------------------ 泳道标签避碰
 
     def _on_col_view_changed(self, *_args) -> None:
+        self._position_empty_hints()
         if self._relaying_labels:
             return
         self._relayout_lane_labels()
@@ -749,6 +812,7 @@ class ProfilePanel(QWidget):
             self._lane_plot.getPlotItem().setTitle(
                 LANE_TITLE_EMPTY, color=TITLE_COLOR, size=self._title_size()
             )
+            self._sync_empty_hints()
             return
         wanted = self._current_lane
         available = [int(lane.lane) for lane in self._lanes]
@@ -824,6 +888,7 @@ class ProfilePanel(QWidget):
             size=self._title_size(),
         )
         plot_item.enableAutoRange()
+        self._sync_empty_hints()
 
     def clear(self) -> None:
         self.clear_column_profile()

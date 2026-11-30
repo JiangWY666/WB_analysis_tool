@@ -136,6 +136,8 @@ def make_window(qt_app, *, keep_layout: bool = False) -> MainWindow:
     window.snap_check.setChecked(True)
     window._snap_enabled = True
     window.canvas.set_snap_enabled(True)
+    window.act_workflow_guide.setChecked(True)
+    window.workflow_bar.set_collapsed(False, emit=False)
     # 界面偏好也是持久化的，而字号一改整个会话的度量都变（QApplication.setFont
     # 是进程级的）。每个窗口开局先归零，上一条用例改过什么都影响不到这一条。
     window.apply_ui_prefs(prefs_mod.DEFAULTS, persist=False)
@@ -5387,6 +5389,192 @@ def test_roi_self_check_banner_and_marks_are_hidden_by_default(qt_app):
     assert window.diagnostics.isVisibleTo(window)
     assert window.canvas.flagged_bands()
     close(window)
+
+
+def test_welcome_overlay_opens_demo_and_hides_on_image(qt_app):
+    """空画布显示可交互启动页；一键载入双膜示例后隐藏，关闭后恢复。"""
+    window = make_window(qt_app)
+    window.resize(1366, 768)
+    window.show()
+    qt_app.processEvents()
+
+    assert not window.canvas.has_image()
+    assert window.canvas.welcome_visible()
+    assert window.workflow_bar.stage() == 1
+    assert "demo" in window.workflow_bar.action_ids()
+    assert window.results_panel._stack.currentIndex() == 0
+    assert window.results_panel._empty_open_btn.isVisibleTo(window.results_panel)
+
+    window.canvas._welcome_demo_btn.click()
+    qt_app.processEvents()
+    assert window.doc_tabs.count() == 2
+    assert window.canvas.has_image()
+    assert not window.canvas.welcome_visible()
+    assert window.workflow_bar.stage() == 2
+    assert window.canvas.tool() is Tool.ROI
+    assert window.results_panel._empty_roi_btn.isVisibleTo(window.results_panel)
+
+    with auto_answer():
+        assert window._close_document() is True
+        assert window._close_document() is True
+    qt_app.processEvents()
+    assert not window.canvas.has_image()
+    assert window.canvas.welcome_visible()
+    assert window.workflow_bar.stage() == 1
+    close(window)
+
+
+def test_workflow_guide_progresses_through_single_and_dual_membrane_flow(qt_app):
+    """引导栏与面板联动走通“空态 → 框选 → 结果导出/内参 → 切目标膜 → Fold Change”。"""
+    window = make_window(qt_app)
+    window.resize(1366, 768)
+    window.show()
+    qt_app.processEvents()
+
+    open_btn = window._main_toolbar.widgetForAction(window.act_open)
+    assert open_btn is not None and open_btn.objectName() == "primaryButton"
+    assert window.workflow_bar.stage() == 1
+
+    window._open_demo_blots()
+    qt_app.processEvents()
+    assert window.workflow_bar.stage() == 2
+
+    # 在示例 Actin 内参膜上框出 ROI，首次定量应自动展示「2 结果」页
+    window.canvas.set_roi(24, 92, 632, 76)
+    window._apply_roi_change()
+    assert settle(window)
+    assert window._tabs.currentWidget() is window.results_panel
+    assert window.results_panel._stack.currentIndex() == 1
+    assert window.workflow_bar.stage() == 3
+    assert {"send_lc", "export_data"}.issubset(window.workflow_bar.action_ids())
+    assert window._tabs.tabText(1).startswith("2 结果 (6)")
+
+    # 送入归一化记为内参，确认蛋白名建议与强调按钮生效
+    window._on_workflow_action("send_lc")
+    qt_app.processEvents()
+    assert window._tabs.currentWidget() is window.normalize_panel
+    assert window.normalize_panel.kind() == "loading_control"
+    assert window.normalize_panel.protein_name() == "Actin"
+    assert window.normalize_panel._add_button.objectName() == "primaryButton"
+
+    # 加入历史后自动进入第 4 步并给出切换到目标膜的直达动作
+    window.normalize_panel._add_button.click()
+    qt_app.processEvents()
+    assert window.normalize_panel._add_button.objectName() == "accentButton"
+    assert window.workflow_bar.stage() == 4
+    assert "switch_next_tab" in window.workflow_bar.action_ids()
+
+    window._on_workflow_action("switch_next_tab")
+    qt_app.processEvents()
+    assert window.workflow_bar.stage() == 2
+    assert "Actin" in window.workflow_bar.instruction_text()
+    assert window.canvas.tool() is Tool.ROI
+
+    # 在目标蛋白膜上框选 ROI，引导应提示“记为目标并配对”
+    window.canvas.set_roi(24, 92, 632, 76)
+    window._apply_roi_change()
+    assert settle(window)
+    assert window.workflow_bar.stage() == 3
+    assert "send_target" in window.workflow_bar.action_ids()
+    assert window.results_panel._send_target_btn.objectName() == "primaryButton"
+
+    window._on_workflow_action("send_target")
+    qt_app.processEvents()
+    assert window.normalize_panel.kind() == "target"
+    assert window.normalize_panel.protein_name() == "目标蛋白"
+    window.normalize_panel._add_button.click()
+    qt_app.processEvents()
+
+    assert window.normalize_panel.result_table.rowCount() == 6
+    assert window.workflow_bar.stage() == 4
+    assert "归一化完成" in window.workflow_bar.instruction_text()
+    assert window._tabs.tabText(2) == "3 归一化"
+    assert not window._tabs.tabIcon(2).isNull()
+    assert "export_data" in window.workflow_bar.action_ids()
+    close(window)
+
+
+def test_workflow_guide_collapse_and_view_toggle(qt_app):
+    """引导栏支持一键收起/展开，且视图菜单可完全隐藏并保持画布不受阻挡。"""
+    window = make_window(qt_app)
+    window.resize(1366, 768)
+    window.show()
+    qt_app.processEvents()
+
+    bar = window.workflow_bar
+    assert bar.isVisibleTo(window)
+    assert not bar.is_collapsed()
+    expanded_h = bar.height()
+
+    bar._collapse_btn.click()
+    qt_app.processEvents()
+    assert bar.is_collapsed()
+    assert bar._collapsed_box.isVisibleTo(bar)
+    assert bar.height() <= expanded_h
+
+    bar._expand_btn.click()
+    qt_app.processEvents()
+    assert not bar.is_collapsed()
+    assert bar._expanded_box.isVisibleTo(bar)
+
+    window.act_workflow_guide.setChecked(False)
+    qt_app.processEvents()
+    assert not bar.isVisibleTo(window)
+
+    window.act_workflow_guide.setChecked(True)
+    qt_app.processEvents()
+    assert bar.isVisibleTo(window)
+    close(window)
+
+
+def test_workflow_guide_respects_compact_windows_and_font_scales(qt_app):
+    """紧凑尺寸下引导栏与欢迎页不造成面板碰撞，大字号下按钮字号不被 QSS 重置且无横向滚动。"""
+    window = make_window(qt_app)
+    window.show()
+    for width, height in ((1100, 680), (1200, 720), (1366, 768)):
+        window.resize(width, height)
+        qt_app.processEvents()
+        assert not window._control_dock.geometry().intersects(
+            window._profile_dock.geometry()
+        )
+        assert window.workflow_bar.height() <= 54
+        assert window.canvas.height() >= 220
+        assert window.canvas.welcome_visible()
+        assert widget_fully_inside(window.canvas._welcome, window.canvas.viewport())
+
+    base_btn_pt = window.workflow_bar._action_buttons[0].font().pointSizeF()
+    for point_size in (9.0, 9.5, 11.0, 14.0):
+        with with_font(window, point_size):
+            window.resize(1366, 768)
+            qt_app.processEvents()
+            scroll = adjust_scroll(window)
+            render(window, qt_app)
+            assert scroll.horizontalScrollBar().maximum() == 0, (
+                f"{point_size} pt 下调整页出现横向滚动条"
+            )
+            assert window.workflow_bar._action_buttons[0].font().pointSizeF() == pytest.approx(
+                base_btn_pt * point_size / prefs_mod.DEFAULT_FONT_PT, abs=0.25
+            )
+    close(window)
+
+
+def test_auto_tilt_guide_surfaces_inline_straighten_action(qt_app):
+    """自动测倾角画出虚线参考线后，引导栏就地提供「旋正为水平」直达动作，不自动旋转。"""
+    window = tilt_window(qt_app, -1.5)
+    window.resize(1366, 768)
+    window.show()
+    measure_tilt(window)
+
+    assert "apply_tilt_h" in window.workflow_bar.action_ids()
+    assert window.rotation_spin.value() == pytest.approx(0.0)
+
+    window._on_workflow_action("apply_tilt_h")
+    assert settle(window)
+    assert window._tilt_guide_angle is None
+    assert window.rotation_spin.value() == pytest.approx(-1.5, abs=0.25)
+    assert "apply_tilt_h" not in window.workflow_bar.action_ids()
+    close(window)
+
 
 
 

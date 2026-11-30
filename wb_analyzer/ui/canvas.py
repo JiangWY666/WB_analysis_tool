@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import enum
 import time
+from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -34,9 +35,12 @@ from PySide6.QtWidgets import (
     QGraphicsSimpleTextItem,
     QGraphicsView,
     QHBoxLayout,
+    QLabel,
     QMenu,
+    QPushButton,
     QStyle,
     QToolButton,
+    QVBoxLayout,
 )
 
 from . import errorlog, icons, theme
@@ -437,6 +441,9 @@ class BlotCanvas(QGraphicsView):
     bandsDeleteRequested = Signal(list)
     zoomChanged = Signal(float)
     guidesToggled = Signal(bool)
+    openRequested = Signal()
+    demoRequested = Signal()
+    recentOpenRequested = Signal(str)
 
     MIN_SCALE = 0.05
     MAX_SCALE = 40.0
@@ -549,7 +556,9 @@ class BlotCanvas(QGraphicsView):
         self._label_relayout_pending = False
         self._updating_selection = False
         self._scene.selectionChanged.connect(self._on_scene_selection_changed)
+        self._build_welcome()
         self._build_hud()
+        self._sync_welcome()
         self._apply_tool_cursor()
 
     # ------------------------------------------------------------------ 图像
@@ -604,6 +613,7 @@ class BlotCanvas(QGraphicsView):
         self._update_guides()
         self.clear_ruler()
         self._sync_hud()
+        self._sync_welcome()
         self.viewport().update()
         return not pixmap.isNull()
 
@@ -634,6 +644,7 @@ class BlotCanvas(QGraphicsView):
         self._scene.setSceneRect(0, 0, 0, 0)
         self.setTransform(QTransform())
         self._sync_hud()
+        self._sync_welcome()
         self.viewport().update()
         self.zoomChanged.emit(self.current_scale())
 
@@ -738,6 +749,143 @@ class BlotCanvas(QGraphicsView):
 
     def labels_visible(self) -> bool:
         return bool(self._labels_user_visible)
+
+    def _build_welcome(self) -> None:
+        card = QFrame(self.viewport())
+        card.setObjectName("welcomeCard")
+        card.setAcceptDrops(False)
+
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(22, 18, 22, 16)
+        layout.setSpacing(10)
+
+        icon_label = QLabel(card)
+        icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon_label.setPixmap(icons.badge_pixmap("drop_image", theme.ACCENT, 36))
+
+        title = QLabel("开始 Western Blot 灰度分析", card)
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        tfont = QFont(title.font())
+        tfont.setPointSizeF(max(10.5, tfont.pointSizeF() + 2.0))
+        tfont.setWeight(QFont.Weight.DemiBold)
+        title.setFont(tfont)
+
+        subtitle = QLabel(
+            "拖入 1 张或多张图片到此区域（16/8 位 TIF · PNG · JPG · BMP · Ctrl+O）",
+            card,
+        )
+        subtitle.setObjectName("dimHint")
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        subtitle.setWordWrap(True)
+
+        steps_row = QHBoxLayout()
+        steps_row.setSpacing(6)
+        steps_row.addStretch(1)
+        for index, label in enumerate(("1. 导入膜图", "2. 拖框自动定量", "3. 导出 / 双膜归一化")):
+            if index:
+                arrow = QLabel("→", card)
+                arrow.setObjectName("dimHint")
+                steps_row.addWidget(arrow)
+            pill = QLabel(label, card)
+            pill.setObjectName("welcomeStepPill")
+            steps_row.addWidget(pill)
+        steps_row.addStretch(1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addStretch(1)
+        open_btn = QPushButton("打开 WB 图片…", card)
+        open_btn.setObjectName("primaryButton")
+        open_btn.setIcon(icons.icon("open", "#071b29", 15))
+        open_btn.setToolTip("选择 1 张或多张 WB 图片，每张会在独立标签中打开（Ctrl+O）")
+        open_btn.clicked.connect(self.openRequested)
+        demo_btn = QPushButton("载入示例膜试手", card)
+        demo_btn.setObjectName("accentButton")
+        demo_btn.setIcon(icons.icon("demo", theme.ACCENT_HOVER, 15))
+        demo_btn.setToolTip("载入内置 16 位 Actin 内参与目标蛋白示例双膜，直接演练全流程")
+        demo_btn.clicked.connect(self.demoRequested)
+        btn_row.addWidget(open_btn)
+        btn_row.addWidget(demo_btn)
+        btn_row.addStretch(1)
+
+        recent_box = QFrame(card)
+        recent_box.setFrameShape(QFrame.Shape.NoFrame)
+        recent_layout = QHBoxLayout(recent_box)
+        recent_layout.setContentsMargins(0, 4, 0, 0)
+        recent_layout.setSpacing(6)
+        recent_label = QLabel("最近打开", recent_box)
+        recent_label.setObjectName("dimHint")
+        recent_layout.addWidget(recent_label)
+        self._recent_buttons_row = QHBoxLayout()
+        self._recent_buttons_row.setContentsMargins(0, 0, 0, 0)
+        self._recent_buttons_row.setSpacing(5)
+        recent_layout.addLayout(self._recent_buttons_row, 1)
+        recent_box.hide()
+
+        layout.addWidget(icon_label)
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+        layout.addLayout(steps_row)
+        layout.addLayout(btn_row)
+        layout.addWidget(recent_box)
+
+        self._welcome = card
+        self._recent_box = recent_box
+        self._welcome_open_btn = open_btn
+        self._welcome_demo_btn = demo_btn
+        self._recent_chips: list[QPushButton] = []
+
+    def welcome_visible(self) -> bool:
+        return hasattr(self, "_welcome") and self._welcome.isVisible()
+
+    def set_recent_files(self, paths: list[str]) -> None:
+        if not hasattr(self, "_recent_box"):
+            return
+        while self._recent_buttons_row.count():
+            item = self._recent_buttons_row.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._recent_chips.clear()
+
+        entries = [str(p) for p in (paths or []) if p][:4]
+        if not entries:
+            self._recent_box.hide()
+            self._position_welcome()
+            return
+        for entry in entries:
+            name = Path(entry).name or entry
+            short = name if len(name) <= 16 else name[:14] + "…"
+            chip = QPushButton(short, self._recent_box)
+            chip.setObjectName("recentChip")
+            chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            chip.setToolTip(entry)
+            chip.clicked.connect(lambda _=False, p=entry: self.recentOpenRequested.emit(p))
+            self._recent_buttons_row.addWidget(chip)
+            self._recent_chips.append(chip)
+        self._recent_buttons_row.addStretch(1)
+        self._recent_box.show()
+        self._position_welcome()
+
+    def _sync_welcome(self) -> None:
+        if not hasattr(self, "_welcome"):
+            return
+        show = self._image_ref is None
+        self._welcome.setVisible(show)
+        if show:
+            self._position_welcome()
+
+    def _position_welcome(self) -> None:
+        if not hasattr(self, "_welcome") or not self._welcome.isVisible():
+            return
+        vp = self.viewport().rect()
+        hint = self._welcome.sizeHint()
+        w = min(max(hint.width(), 440), max(280, vp.width() - 32))
+        h = min(hint.height(), max(180, vp.height() - 24))
+        self._welcome.resize(int(w), int(h))
+        x = max(12, int((vp.width() - w) / 2.0))
+        y = max(10, int((vp.height() - h) / 2.0))
+        self._welcome.move(x, y)
 
     def _build_hud(self) -> None:
         hud = QFrame(self.viewport())
@@ -844,6 +992,19 @@ class BlotCanvas(QGraphicsView):
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)
         self._position_hud()
+        self._position_welcome()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self._position_hud()
+        self._position_welcome()
+
+    def viewportEvent(self, event) -> bool:  # noqa: N802 - Qt API
+        res = super().viewportEvent(event)
+        if event.type() == QEvent.Type.Resize:
+            self._position_hud()
+            self._position_welcome()
+        return res
 
     # ------------------------------------------------------------------ 工具
 
@@ -2223,45 +2384,6 @@ class BlotCanvas(QGraphicsView):
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         if self._image_ref is None:
-            vp = self.viewport().rect()
-            painter = QPainter(self.viewport())
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            cw = min(400, max(220, vp.width() - 48))
-            ch = min(176, max(120, vp.height() - 40))
-            card = QRectF(
-                (vp.width() - cw) / 2.0,
-                (vp.height() - ch) / 2.0,
-                cw,
-                ch,
-            )
-            painter.setPen(QPen(QColor(theme.BORDER_LIGHT), 1.4, Qt.PenStyle.DashLine))
-            painter.setBrush(QBrush(QColor(theme.BG_CARD)))
-            painter.drawRoundedRect(card, 12.0, 12.0)
-
-            pm = icons.badge_pixmap("drop_image", theme.ACCENT, 40)
-            painter.drawPixmap(int(card.center().x() - 20), int(card.top() + 26), pm)
-
-            title_font = QFont(self.font())
-            title_font.setPointSizeF(11.5)
-            title_font.setWeight(QFont.Weight.DemiBold)
-            painter.setFont(title_font)
-            painter.setPen(QColor(theme.TEXT))
-            painter.drawText(
-                QRectF(card.left() + 16, card.top() + 78, cw - 32, 30),
-                Qt.AlignmentFlag.AlignCenter,
-                EMPTY_HINT,
-            )
-
-            sub_font = QFont(self.font())
-            sub_font.setPointSizeF(9.0)
-            painter.setFont(sub_font)
-            painter.setPen(QColor(theme.TEXT_DIM))
-            painter.drawText(
-                QRectF(card.left() + 16, card.top() + 112, cw - 32, 28),
-                Qt.AlignmentFlag.AlignCenter,
-                "支持 16 位 / 8 位 TIF · PNG · JPG · BMP    快捷键 Ctrl+O",
-            )
-            painter.end()
             return
         if not self._band_items:
             return
